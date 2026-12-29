@@ -1,4 +1,7 @@
 [workspace]
-members = ["crates/core", "crates/cli"]
-exclude = ["wasm"]
+members = ["crates/core", "crates/cli", "wasm"]
 resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true

@@ -39,22 +39,14 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
       - name: Run Rust tests
-        run: |
-          if [ -f Cargo.toml ]; then
-            cargo test --workspace
-          else
-            cargo test --manifest-path wasm/Cargo.toml
-          fi
+        run: cargo test --workspace
 
       - name: Run Clippy
-        run: |
-          if [ -f Cargo.toml ]; then
-            cargo clippy --workspace --all-targets -- -D warnings
-          else
-            cargo clippy --manifest-path wasm/Cargo.toml --all-targets
-          fi
+        run: cargo clippy --workspace --all-targets -- -D warnings
 
-      # Note: Enable web/docs sync check once Wave 2 syncs docs/visualize.html:
-      # - name: Check web/docs sync
-      #   run: diff -u web/index.html docs/visualize.html
+      - name: Check web/docs sync
+        run: diff -u web/index.html docs/visualize.html

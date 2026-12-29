@@ -10,8 +10,5 @@ wasm-opt = false
 crate-type = ["cdylib"]
 
 [dependencies]
+binary-visualizer-core = { path = "../crates/core" }
 wasm-bindgen = "0.2"
-
-[profile.release]
-opt-level = "s"
-lto = true

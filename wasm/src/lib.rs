@@ -1,118 +1,209 @@
-use std::collections::HashMap;
+use binary_visualizer_core::{
+    analyze_minimap, analyze_pairs, analyze_triplets, pack_triplets_f32, render_minimap_brightness,
+    render_pairs_rgba, Scale,
+};
 use wasm_bindgen::prelude::*;
 
-/// Scan byte pairs in the input data and return a 256x256 frequency grid
-/// as a flat array of u32 counts (row-major: grid[y * 256 + x]).
-fn scan_pairs(data: &[u8]) -> Vec<u32> {
-    let mut grid = vec![0u32; 256 * 256];
-    if data.len() < 2 {
-        return grid;
-    }
-    for pair in data.windows(2) {
-        let x = pair[0] as usize;
-        let y = pair[1] as usize;
-        grid[y * 256 + x] = grid[y * 256 + x].saturating_add(1);
-    }
-    grid
+fn parse_scale(scale: u8) -> Scale {
+    Scale::try_from(scale).unwrap_or(Scale::Linear)
 }
 
-/// Convert a count to a grayscale 0–255 value using the requested curve.
-/// Mirrors the Python `brightness()` function.
-fn brightness(value: u32, max_value: u32, scale: u8) -> u8 {
-    if value == 0 || max_value == 0 {
-        return 0;
-    }
-    let ratio = match scale {
-        // log
-        0 => ((value as f64).ln_1p()) / ((max_value as f64).ln_1p()),
-        // sqrt
-        1 => (value as f64 / max_value as f64).sqrt(),
-        // linear
-        _ => value as f64 / max_value as f64,
-    };
-    let ratio = ratio.clamp(0.0, 1.0);
-    let scaled = ratio * 255.0;
-    // Ensure the faintest non-zero pair is not pure black (min 1).
-    (scaled.round() as u8).max(1).min(255)
+/// Single-pass 2D byte-pair visualization result with JS-safe `f64` stats.
+#[wasm_bindgen]
+pub struct PairResult {
+    pixels: Vec<u8>,
+    file_size: f64,
+    unique_pairs: f64,
+    max_count: f64,
 }
+
+#[wasm_bindgen]
+impl PairResult {
+    /// RGBA pixel buffer (`256 * 256 * 4` bytes) ready for an `ImageData`.
+    pub fn pixels(&self) -> Vec<u8> {
+        self.pixels.clone()
+    }
+
+    pub fn file_size(&self) -> f64 {
+        self.file_size
+    }
+
+    pub fn unique_pairs(&self) -> f64 {
+        self.unique_pairs
+    }
+
+    pub fn max_count(&self) -> f64 {
+        self.max_count
+    }
+}
+
+/// Analyze consecutive byte pairs and render a 256x256 RGBA image in one pass.
+#[wasm_bindgen]
+pub fn analyze_pairs_wasm(data: &[u8], scale: u8) -> PairResult {
+    let analysis = analyze_pairs(data);
+    let pixels = render_pairs_rgba(&analysis, parse_scale(scale));
+    PairResult {
+        pixels,
+        file_size: analysis.file_size as f64,
+        unique_pairs: analysis.unique_pairs as f64,
+        max_count: analysis.max_count as f64,
+    }
+}
+
+/// Single-pass 3D byte-triplet visualization result with JS-safe `f64` stats.
+#[wasm_bindgen]
+pub struct TripletResult {
+    points: Vec<f32>,
+    file_size: f64,
+    unique_triplets: f64,
+    max_count: f64,
+}
+
+#[wasm_bindgen]
+impl TripletResult {
+    /// Packed `[x, y, z, brightness_0_to_1, ...]` points for Three.js.
+    pub fn points(&self) -> Vec<f32> {
+        self.points.clone()
+    }
+
+    pub fn file_size(&self) -> f64 {
+        self.file_size
+    }
+
+    pub fn unique_triplets(&self) -> f64 {
+        self.unique_triplets
+    }
+
+    pub fn max_count(&self) -> f64 {
+        self.max_count
+    }
+}
+
+/// Analyze consecutive byte triplets and pack point-cloud floats in one pass.
+#[wasm_bindgen]
+pub fn analyze_triplets_wasm(data: &[u8], scale: u8, max_points: u32) -> TripletResult {
+    let analysis = analyze_triplets(data, max_points as usize);
+    let points = pack_triplets_f32(&analysis, parse_scale(scale));
+    TripletResult {
+        points,
+        file_size: analysis.file_size as f64,
+        unique_triplets: analysis.unique_triplets as f64,
+        max_count: analysis.max_count as f64,
+    }
+}
+
+/// Single-pass byte-frequency and positional-bin minimap result.
+#[wasm_bindgen]
+pub struct MinimapResult {
+    brightness: Vec<u8>,
+    freq: Vec<f64>,
+    bins: Vec<Vec<u64>>,
+    file_size: f64,
+    unique_bytes: u32,
+    max_count: f64,
+    num_bins: u32,
+}
+
+#[wasm_bindgen]
+impl MinimapResult {
+    /// Grayscale brightness values (length 256) for byte rows `0x00..=0xFF`.
+    pub fn brightness(&self) -> Vec<u8> {
+        self.brightness.clone()
+    }
+
+    /// Frequency counts (length 256) for byte values `0x00..=0xFF`.
+    pub fn freq(&self) -> Vec<f64> {
+        self.freq.clone()
+    }
+
+    /// Positional bin counts for `byte_val` (empty if absent, otherwise length `num_bins`).
+    pub fn bins_for_byte(&self, byte_val: u8) -> Vec<f64> {
+        self.bins[byte_val as usize]
+            .iter()
+            .map(|&count| count as f64)
+            .collect()
+    }
+
+    pub fn file_size(&self) -> f64 {
+        self.file_size
+    }
+
+    pub fn unique_bytes(&self) -> u32 {
+        self.unique_bytes
+    }
+
+    pub fn max_count(&self) -> f64 {
+        self.max_count
+    }
+
+    pub fn num_bins(&self) -> u32 {
+        self.num_bins
+    }
+}
+
+/// Analyze byte frequencies and positional bins in one pass.
+/// `num_bins` is clamped to at least 1.
+#[wasm_bindgen]
+pub fn analyze_minimap_wasm(data: &[u8], scale: u8, num_bins: u32) -> MinimapResult {
+    let clamped_bins = num_bins.max(1);
+    let analysis =
+        analyze_minimap(data, clamped_bins as usize).expect("clamped num_bins is always >= 1");
+    let brightness = render_minimap_brightness(&analysis, parse_scale(scale)).to_vec();
+    let unique_bytes = analysis.freq.iter().filter(|&&c| c > 0).count() as u32;
+    let max_count = analysis.freq.iter().copied().max().unwrap_or(0) as f64;
+    let freq = analysis.freq.iter().map(|&c| c as f64).collect();
+
+    MinimapResult {
+        brightness,
+        freq,
+        bins: analysis.bins,
+        file_size: analysis.file_size as f64,
+        unique_bytes,
+        max_count,
+        num_bins: clamped_bins,
+    }
+}
+
+// -------------------------------------------------------------------------
+// Legacy exports (delegating to binary_visualizer_core for compatibility)
+// -------------------------------------------------------------------------
 
 /// Accepts raw file bytes and a scale mode (0=log, 1=sqrt, 2=linear).
 /// Returns RGBA pixel data (256 * 256 * 4 bytes) ready for an ImageData.
 #[wasm_bindgen]
 pub fn visualize(data: &[u8], scale: u8) -> Vec<u8> {
-    let grid = scan_pairs(data);
-    let peak = grid.iter().copied().max().unwrap_or(0);
-
-    let mut pixels = vec![0u8; 256 * 256 * 4];
-    for i in 0..256 * 256 {
-        let v = brightness(grid[i], peak, scale);
-        let base = i * 4;
-        pixels[base] = v;     // R
-        pixels[base + 1] = v; // G
-        pixels[base + 2] = v; // B
-        pixels[base + 3] = 255; // A
-    }
-    pixels
+    let analysis = analyze_pairs(data);
+    render_pairs_rgba(&analysis, parse_scale(scale))
 }
 
 /// Return basic stats about the file: [file_size, unique_pairs, max_count].
 #[wasm_bindgen]
 pub fn file_stats(data: &[u8]) -> Vec<u32> {
-    let grid = scan_pairs(data);
-    let peak = grid.iter().copied().max().unwrap_or(0);
-    let unique = grid.iter().filter(|&&c| c > 0).count() as u32;
-    vec![data.len() as u32, unique, peak]
+    let analysis = analyze_pairs(data);
+    vec![
+        analysis.file_size.min(u32::MAX as u64) as u32,
+        analysis.unique_pairs.min(u32::MAX as u64) as u32,
+        analysis.max_count.min(u32::MAX as u64) as u32,
+    ]
 }
 
 /// Scan byte triplets and return packed [x, y, z, brightness, ...] as f32.
 /// Keeps at most `max_points` triplets (highest frequency first).
 #[wasm_bindgen]
 pub fn triplet_data(data: &[u8], scale: u8, max_points: u32) -> Vec<f32> {
-    if data.len() < 3 {
-        return vec![];
-    }
-
-    let mut counts: HashMap<[u8; 3], u32> = HashMap::new();
-    for w in data.windows(3) {
-        let key = [w[0], w[1], w[2]];
-        *counts.entry(key).or_insert(0) += 1;
-    }
-
-    let peak = counts.values().copied().max().unwrap_or(0);
-
-    let mut entries: Vec<_> = counts.into_iter().collect();
-    entries.sort_unstable_by(|a, b| b.1.cmp(&a.1));
-    if max_points > 0 && entries.len() > max_points as usize {
-        entries.truncate(max_points as usize);
-    }
-
-    let mut result = Vec::with_capacity(entries.len() * 4);
-    for (key, count) in entries {
-        let b = brightness(count, peak, scale) as f32 / 255.0;
-        result.push(key[0] as f32);
-        result.push(key[1] as f32);
-        result.push(key[2] as f32);
-        result.push(b);
-    }
-    result
+    let analysis = analyze_triplets(data, max_points as usize);
+    pack_triplets_f32(&analysis, parse_scale(scale))
 }
 
 /// Return stats for triplet mode: [file_size, unique_triplets, max_count].
 #[wasm_bindgen]
 pub fn triplet_stats(data: &[u8]) -> Vec<u32> {
-    if data.len() < 3 {
-        return vec![data.len() as u32, 0, 0];
-    }
-
-    let mut counts: HashMap<[u8; 3], u32> = HashMap::new();
-    for w in data.windows(3) {
-        let key = [w[0], w[1], w[2]];
-        *counts.entry(key).or_insert(0) += 1;
-    }
-
-    let peak = counts.values().copied().max().unwrap_or(0);
-    let unique = counts.len() as u32;
-    vec![data.len() as u32, unique, peak]
+    let analysis = analyze_triplets(data, 0);
+    vec![
+        analysis.file_size.min(u32::MAX as u64) as u32,
+        analysis.unique_triplets.min(u32::MAX as u64) as u32,
+        analysis.max_count.min(u32::MAX as u64) as u32,
+    ]
 }
 
 #[cfg(test)]
@@ -120,119 +211,158 @@ mod tests {
     use super::*;
 
     #[test]
-    fn empty_input() {
-        let pixels = visualize(&[], 0);
+    fn analyze_pairs_wasm_empty_and_single_byte() {
+        let empty = analyze_pairs_wasm(&[], 0);
+        assert_eq!(empty.file_size(), 0.0);
+        assert_eq!(empty.unique_pairs(), 0.0);
+        assert_eq!(empty.max_count(), 0.0);
+        let pixels = empty.pixels();
         assert_eq!(pixels.len(), 256 * 256 * 4);
-        // All alpha should be 255, all RGB should be 0
         for i in 0..256 * 256 {
-            assert_eq!(pixels[i * 4], 0);
-            assert_eq!(pixels[i * 4 + 3], 255);
+            assert_eq!(&pixels[i * 4..i * 4 + 4], &[0, 0, 0, 255]);
+        }
+
+        let single = analyze_pairs_wasm(&[0x42], 0);
+        assert_eq!(single.file_size(), 1.0);
+        assert_eq!(single.unique_pairs(), 0.0);
+        assert_eq!(single.max_count(), 0.0);
+        let single_pixels = single.pixels();
+        assert_eq!(single_pixels.len(), 256 * 256 * 4);
+        for i in 0..256 * 256 {
+            assert_eq!(&single_pixels[i * 4..i * 4 + 4], &[0, 0, 0, 255]);
         }
     }
 
     #[test]
-    fn single_byte_input() {
-        let pixels = visualize(&[0x42], 0);
-        assert_eq!(pixels.len(), 256 * 256 * 4);
-        // All alpha should be 255, all RGB should be 0 even for single-byte input
-        for i in 0..256 * 256 {
-            assert_eq!(pixels[i * 4], 0);       // R
-            assert_eq!(pixels[i * 4 + 1], 0);   // G
-            assert_eq!(pixels[i * 4 + 2], 0);   // B
-            assert_eq!(pixels[i * 4 + 3], 255); // A
-        }
-    }
-
-    #[test]
-    fn single_pair() {
-        // Two bytes: 0x41, 0x42 -> one pair at (0x41, 0x42)
-        let pixels = visualize(&[0x41, 0x42], 0);
-        // The pixel at (0x41, 0x42) should be bright (255 since it's the only/max)
-        let idx = (0x42 * 256 + 0x41) * 4;
-        assert_eq!(pixels[idx], 255);
-    }
-
-    #[test]
-    fn multiple_pairs_gradient() {
-        // Byte sequence: [0, 1, 0, 1, 0, 2]
-        // Pairs (windows of 2): (0,1), (1,0), (0,1), (1,0), (0,2)
-        // So counts are: (0,1) x2, (1,0) x2, (0,2) x1; max count is 2.
+    fn analyze_pairs_wasm_gradient_and_scales() {
+        // [0, 1, 0, 1, 0, 2] -> (0,1) x2, (1,0) x2, (0,2) x1
         let data = [0u8, 1, 0, 1, 0, 2];
-        // Use linear brightness mode (2) so scaling is predictable.
-        let pixels = visualize(&data, 2);
 
-        // (x, y) = (0, 1) should have the maximum brightness (count 2).
-        let idx_max = (1 * 256 + 0) * 4;
-        let max_brightness = pixels[idx_max];
-        assert_eq!(max_brightness, 255);
+        let lin = analyze_pairs_wasm(&data, 2);
+        assert_eq!(lin.file_size(), 6.0);
+        assert_eq!(lin.unique_pairs(), 3.0);
+        assert_eq!(lin.max_count(), 2.0);
+        let lin_px = lin.pixels();
+        assert_eq!(lin_px[256 * 4], 255); // (0, 1) count 2 -> 255
+        assert_eq!(lin_px[(2 * 256) * 4], 128); // (0, 2) count 1 -> 128
 
-        // (x, y) = (0, 2) has lower frequency (count 1), so lower brightness.
-        let idx_lower = (2 * 256 + 0) * 4;
-        let lower_brightness = pixels[idx_lower];
+        let sqrt_res = analyze_pairs_wasm(&data, 1);
+        let log_res = analyze_pairs_wasm(&data, 0);
+        let fallback_res = analyze_pairs_wasm(&data, 99);
 
-        assert!(lower_brightness > 0);
-        assert!(lower_brightness < max_brightness);
+        let b_lin = lin_px[(2 * 256) * 4];
+        let b_sqrt = sqrt_res.pixels()[(2 * 256) * 4];
+        let b_log = log_res.pixels()[(2 * 256) * 4];
+        assert!(b_sqrt > b_lin);
+        assert!(b_log > b_lin);
+        assert_eq!(fallback_res.pixels(), lin_px);
     }
 
     #[test]
-    fn brightness_log() {
-        assert_eq!(brightness(0, 100, 0), 0);
-        assert_eq!(brightness(100, 100, 0), 255);
+    fn analyze_triplets_wasm_empty_single_and_truncation() {
+        for input in [&[][..], &[1][..], &[1, 2][..]] {
+            let res = analyze_triplets_wasm(input, 0, 0);
+            assert_eq!(res.file_size(), input.len() as f64);
+            assert_eq!(res.unique_triplets(), 0.0);
+            assert_eq!(res.max_count(), 0.0);
+            assert!(res.points().is_empty());
+        }
+
+        let single = analyze_triplets_wasm(&[0x10, 0x20, 0x30], 0, 0);
+        assert_eq!(single.file_size(), 3.0);
+        assert_eq!(single.unique_triplets(), 1.0);
+        assert_eq!(single.max_count(), 1.0);
+        assert_eq!(single.points(), vec![16.0, 32.0, 48.0, 1.0]);
+
+        // 6 bytes -> (0,1,2) x2, (1,2,0) x1, (2,0,1) x1 -> 3 unique, max 2
+        let truncated = analyze_triplets_wasm(&[0, 1, 2, 0, 1, 2], 2, 2);
+        assert_eq!(truncated.file_size(), 6.0);
+        assert_eq!(truncated.unique_triplets(), 3.0);
+        assert_eq!(truncated.max_count(), 2.0);
+        let pts = truncated.points();
+        assert_eq!(pts.len(), 8); // 2 triplets * 4 floats
+        assert_eq!(&pts[0..4], &[0.0, 1.0, 2.0, 1.0]);
+        assert!((pts[7] - (128.0 / 255.0)).abs() < 1e-6);
     }
 
     #[test]
-    fn brightness_linear() {
-        assert_eq!(brightness(0, 100, 2), 0);
-        assert_eq!(brightness(100, 100, 2), 255);
-        assert_eq!(brightness(50, 100, 2), 128);
+    fn analyze_minimap_wasm_empty_and_single_byte() {
+        let empty = analyze_minimap_wasm(&[], 0, 16);
+        assert_eq!(empty.file_size(), 0.0);
+        assert_eq!(empty.unique_bytes(), 0);
+        assert_eq!(empty.max_count(), 0.0);
+        assert_eq!(empty.num_bins(), 16);
+        assert_eq!(empty.brightness(), vec![0u8; 256]);
+        assert_eq!(empty.freq(), vec![0.0; 256]);
+        assert!(empty.bins_for_byte(0).is_empty());
+
+        let single = analyze_minimap_wasm(&[0x7F], 2, 4);
+        assert_eq!(single.file_size(), 1.0);
+        assert_eq!(single.unique_bytes(), 1);
+        assert_eq!(single.max_count(), 1.0);
+        assert_eq!(single.num_bins(), 4);
+        assert_eq!(single.brightness()[0x7F], 255);
+        assert_eq!(single.brightness()[0x00], 0);
+        assert_eq!(single.freq()[0x7F], 1.0);
+        assert_eq!(single.bins_for_byte(0x7F), vec![1.0, 0.0, 0.0, 0.0]);
+        assert!(single.bins_for_byte(0x00).is_empty());
     }
 
     #[test]
-    fn brightness_sqrt() {
-        assert_eq!(brightness(0, 100, 1), 0);
-        assert_eq!(brightness(25, 100, 1), 128); // sqrt(25/100) = 0.5 -> ~128
-        assert_eq!(brightness(100, 100, 1), 255);
+    fn analyze_minimap_wasm_multi_bin_clamping_and_scales() {
+        let data = [0u8, 0, 0, 0, 1, 1, 2, 2];
+
+        // num_bins == 0 must safely clamp to 1
+        let clamped = analyze_minimap_wasm(&data, 2, 0);
+        assert_eq!(clamped.num_bins(), 1);
+        assert_eq!(clamped.bins_for_byte(0), vec![4.0]);
+        assert_eq!(clamped.bins_for_byte(1), vec![2.0]);
+        assert_eq!(clamped.bins_for_byte(2), vec![2.0]);
+        assert!(clamped.bins_for_byte(3).is_empty());
+
+        // 4 bins across 8 bytes -> 2 bytes per bin
+        let lin = analyze_minimap_wasm(&data, 2, 4);
+        assert_eq!(lin.file_size(), 8.0);
+        assert_eq!(lin.unique_bytes(), 3);
+        assert_eq!(lin.max_count(), 4.0);
+        assert_eq!(lin.num_bins(), 4);
+        assert_eq!(lin.bins_for_byte(0), vec![2.0, 2.0, 0.0, 0.0]);
+        assert_eq!(lin.bins_for_byte(1), vec![0.0, 0.0, 2.0, 0.0]);
+        assert_eq!(lin.bins_for_byte(2), vec![0.0, 0.0, 0.0, 2.0]);
+        assert_eq!(lin.brightness()[0], 255);
+        assert_eq!(lin.brightness()[1], 128);
+        assert_eq!(lin.brightness()[3], 0);
+
+        let sqrt_res = analyze_minimap_wasm(&data, 1, 4);
+        let log_res = analyze_minimap_wasm(&data, 0, 4);
+        assert!(sqrt_res.brightness()[1] > lin.brightness()[1]);
+        assert!(log_res.brightness()[1] > lin.brightness()[1]);
     }
 
     #[test]
-    fn file_stats_works() {
-        let stats = file_stats(&[0, 1, 0, 1, 0]);
-        // pairs: (0,1) x2, (1,0) x2 -> 2 unique, max 2
-        assert_eq!(stats[0], 5); // file size
-        assert_eq!(stats[1], 2); // unique pairs
-        assert_eq!(stats[2], 2); // max count
-    }
+    fn legacy_exports_match_single_pass_results() {
+        let data = [0u8, 1, 2, 0, 1, 2, 0, 1, 3];
 
-    #[test]
-    fn triplet_data_empty() {
-        assert!(triplet_data(&[], 0, 0).is_empty());
-        assert!(triplet_data(&[1, 2], 0, 0).is_empty());
-    }
+        let pair_res = analyze_pairs_wasm(&data, 0);
+        assert_eq!(visualize(&data, 0), pair_res.pixels());
+        assert_eq!(
+            file_stats(&data),
+            vec![
+                pair_res.file_size() as u32,
+                pair_res.unique_pairs() as u32,
+                pair_res.max_count() as u32,
+            ]
+        );
 
-    #[test]
-    fn triplet_data_single() {
-        let result = triplet_data(&[0x10, 0x20, 0x30], 0, 0);
-        assert_eq!(result.len(), 4); // one triplet: x, y, z, brightness
-        assert_eq!(result[0], 0x10 as f32);
-        assert_eq!(result[1], 0x20 as f32);
-        assert_eq!(result[2], 0x30 as f32);
-        assert_eq!(result[3], 1.0); // single entry = max = full brightness
-    }
-
-    #[test]
-    fn triplet_data_max_points() {
-        // 5 bytes -> 3 triplets: (0,1,2), (1,2,3), (2,3,4)
-        let result = triplet_data(&[0, 1, 2, 3, 4], 0, 2);
-        // max_points=2 should limit to 2 triplets -> 8 floats
-        assert_eq!(result.len(), 8);
-    }
-
-    #[test]
-    fn triplet_stats_works() {
-        let stats = triplet_stats(&[0, 1, 2, 0, 1, 2]);
-        // triplets: (0,1,2) x2, (1,2,0) x1, (2,0,1) x1 -> 3 unique, max 2
-        assert_eq!(stats[0], 6); // file size
-        assert_eq!(stats[1], 3); // unique triplets
-        assert_eq!(stats[2], 2); // max count
+        let trip_res = analyze_triplets_wasm(&data, 1, 3);
+        assert_eq!(triplet_data(&data, 1, 3), trip_res.points());
+        assert_eq!(
+            triplet_stats(&data),
+            vec![
+                trip_res.file_size() as u32,
+                trip_res.unique_triplets() as u32,
+                trip_res.max_count() as u32,
+            ]
+        );
     }
 }

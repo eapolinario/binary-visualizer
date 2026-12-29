@@ -9,7 +9,7 @@ PPM_DIR ?=
 PPM_VIDEO_OUTPUT ?=
 PPM_FRAMERATE ?= 4
 
-.PHONY: run run-3d run-minimap test lint ppm-video bin-ppm bin-video wasm wasm-test serve
+.PHONY: run run-3d run-minimap test lint ppm-video bin-ppm bin-video wasm wasm-test sync-web check-web-sync serve
 
 # Build a PPM for a single input binary.
 run:
@@ -74,7 +74,20 @@ wasm:
 
 # Run Rust unit tests for the WASM crate.
 wasm-test:
-	cargo test --manifest-path wasm/Cargo.toml
+	cargo test -p binary-visualizer-wasm
+
+# Sync web/ frontend and WASM artifacts into docs/.
+sync-web:
+	cp web/index.html docs/visualize.html
+	@if [ -d web/pkg ]; then \
+		mkdir -p docs/pkg; \
+		cp -r web/pkg/. docs/pkg/; \
+		rm -f docs/pkg/.gitignore; \
+	fi
+
+# Check that web/index.html and docs/visualize.html are in sync.
+check-web-sync:
+	diff -u web/index.html docs/visualize.html
 
 # Start a local dev server for the web visualizer.
 serve: wasm
