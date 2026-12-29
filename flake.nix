@@ -1,5 +1,5 @@
 {
-  description = "Binary Visualizer — 2D/3D/minimap binary file visualizer (Rust + WASM + Python)";
+  description = "Binary Visualizer — 2D/3D/minimap binary file visualizer (Rust + WASM)";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -105,9 +105,7 @@
               pkgs.wasm-pack
               pkgs.wasm-bindgen-cli
               pkgs.just
-              pkgs.python3
-              pkgs.uv
-              pkgs.ruff
+              pkgs.miniserve
               pkgs.ffmpeg
               pkgs.pkg-config
             ];

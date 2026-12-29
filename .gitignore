@@ -1,9 +1,3 @@
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.ruff_cache/
-test_files/
-
 # Rust / WASM build artifacts
 /target/
 wasm/target/
@@ -12,4 +6,3 @@ web/pkg/
 # Nix / direnv
 .direnv
 result
-

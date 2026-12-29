@@ -10,35 +10,35 @@ Point it at a binary, it renders a 256x256 grayscale PPM where each pixel repres
 
 ## Quickstart
 
-### Nix dev shell & Rust CLI (recommended)
+Requirements: Rust toolchain (or Nix with flakes enabled), plus `ffmpeg` if you want to build videos.
 
-With Nix flakes enabled:
+### Nix dev shell & package
 
 ```bash
 nix develop        # or: direnv allow
 just build         # builds crates/core, crates/cli, and wasm
-just test          # runs Rust workspace tests + Python tests
+just test          # runs Rust workspace tests (core, CLI, WASM)
 just wasm          # compiles WASM bundle into web/pkg/
-just sync-web      # syncs web/ frontend and pkg/ into docs/
+just sync-web      # syncs web/index.html and web/pkg/ into docs/
+just serve         # builds WASM and serves web/ on http://localhost:8080
 ```
 
-Build or run the native `binary-visualizer` CLI directly (zero Python/Plotly dependency):
+Build or run the native `binary-visualizer` CLI directly:
 
 ```bash
 nix build          # produces ./result/bin/binary-visualizer
+make run INPUT=/path/to/binary OUTPUT=output.ppm SCALE=log
+make run-3d INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
+make run-minimap INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
+```
+
+Or invoke `binary-visualizer` directly:
+
+```bash
+cargo run --release -p binary-visualizer-cli -- --mode 2d -o out.ppm /path/to/binary
 cargo run --release -p binary-visualizer-cli -- --mode 3d -o out.html /path/to/binary
 cargo run --release -p binary-visualizer-cli -- --mode minimap -o minimap.html /path/to/binary
 cargo run --release -p binary-visualizer-cli -- --batch-dir /bin --output-dir /tmp/frames --mode 2d --jobs 0
-```
-
-### Python CLI
-
-Requirements: Python 3.11+, [uv](https://github.com/astral-sh/uv) for running scripts, and `ffmpeg` if you want to build videos.
-
-Generate a single heatmap:
-
-```bash
-make run INPUT=/path/to/binary OUTPUT=output.ppm SCALE=log
 ```
 
 Tone-mapping options:
@@ -73,7 +73,7 @@ Generate an **interactive 3D visualization** by scanning byte **triplets** inste
 make run-3d INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
 ```
 
-This creates an interactive HTML file with a 3D scatter plot where each point represents a byte triplet `[x, y, z]`. The visualization shows only triplets that actually occur in the file, making it easy to spot patterns. The output filename is automatically derived from the input filename.
+This creates a lightweight standalone Three.js HTML file with a 3D scatter plot where each point represents a byte triplet `[x, y, z]`. The visualization shows only triplets that actually occur in the file, making it easy to spot patterns. The output filename is automatically derived from the input filename.
 
 **Example:**
 ```bash
@@ -82,15 +82,9 @@ make run-3d INPUT=/bin/ls OUTPUT_DIR=. SCALE=log
 # Open ls.html in your browser
 ```
 
-**Note:** 3D mode defaults to a lightweight standalone Three.js HTML renderer (`--renderer threejs`, no Plotly dependency). Pass `--renderer plotly` if you want a Plotly HTML output (`uv pip install plotly`).
-
 **Features:**
 - **Interactive rotation**: Click and drag to rotate the 3D space
 - **Zoom**: Scroll to zoom in/out
-- **Hover details**: Hover over points to see:
-  - Exact byte triplet (in hex)
-  - Occurrence count
-  - Mapped brightness value
 - **Color coding**: Viridis colorscale from dark (rare) to bright (frequent)
 - **Sparse representation**: Only non-zero triplets are shown
 
@@ -122,7 +116,7 @@ Parameters:
 - `BIN_DIR`: Directory containing binary files to process (required)
 - `PPM_DIR`: Output directory for generated PPM files (required)
 - `SCALE`: Tone-mapping mode (`log`, `sqrt`, or `linear`, default: `log`)
-- `BIN_JOBS`: Number of parallel worker processes (`0` = auto CPU count, `1` = sequential, default: `0`)
+- `BIN_JOBS`: Number of parallel worker threads (`0` = auto CPU count, `1` = sequential, default: `0`)
 - `MODE`: Visualization mode (`2d`, `3d`, or `minimap`, default: `2d`)
 
 **Note:** When using `MODE=3d` or `MODE=minimap`, output files will be `.html` instead of `.ppm`.

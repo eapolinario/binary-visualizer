@@ -6,16 +6,17 @@ default:
 build:
     cargo build --workspace
 
-# Run all test suites (Rust and Python)
-test: test-rust test-py
+# Build release CLI binary
+build-release:
+    cargo build --release -p binary-visualizer-cli
 
-# Run Rust tests
-test-rust:
+# Run all Rust tests across core, CLI, and WASM crates
+test:
     cargo test --workspace
 
-# Run Python tests
-test-py:
-    PYTHONPATH=. uv run --with pytest --with plotly --with tqdm pytest tests
+# Run the native CLI (pass arguments after `just run`)
+run *ARGS:
+    cargo run --release --quiet -p binary-visualizer-cli -- {{ARGS}}
 
 # Build the WASM module into web/pkg/
 wasm:
@@ -37,17 +38,17 @@ check-web-sync:
 # Build WASM and start a local dev server for web/
 serve: wasm
     @echo "Serving at http://localhost:8080"
-    python3 -m http.server 8080 --directory web
+    miniserve -p 8080 --index index.html web
 
-# Format Rust and Python sources
+# Format Rust sources
 fmt:
     cargo fmt --all
-    uv run ruff format .
 
-# Lint Rust and Python sources
+# Lint Rust workspace and verify formatting + WASM target
 lint:
+    cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
-    uv run ruff check visualize.py tests/test_visualize.py
+    cargo check -p binary-visualizer-wasm --target wasm32-unknown-unknown
 
 # Clean build artifacts
 clean:

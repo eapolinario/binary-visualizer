@@ -1,5 +1,6 @@
 mod args;
 mod pipeline;
+mod ppm_labels;
 mod render;
 
 use std::process::ExitCode;
@@ -17,6 +18,13 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Ok(CliAction::Run(config)) => match pipeline::run(&config) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Ok(CliAction::PpmLabels(config)) => match ppm_labels::generate_ppm_labels(&config) {
             Ok(()) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err}");

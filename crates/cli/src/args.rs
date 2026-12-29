@@ -4,6 +4,8 @@ use std::str::FromStr;
 
 use binary_visualizer_core::{Scale, DEFAULT_MINIMAP_BINS};
 
+use crate::ppm_labels::{PpmLabelsConfig, DEFAULT_LABEL_PAD};
+
 pub const DEFAULT_MAX_POINTS: usize = 100_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -55,11 +57,12 @@ impl FromStr for Mode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CliAction {
     Help,
     Version,
     Run(CliConfig),
+    PpmLabels(PpmLabelsConfig),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -76,11 +79,9 @@ pub struct CliConfig {
 }
 
 impl CliConfig {
-    /// Resolve the effective output file path for single-file mode.
-    ///
-    /// Matches `visualize.py` conventions: defaults to `output.ppm` (or derives
-    /// `<output_dir>/<filename>.<ext>` if `--output-dir` is given without `-o`),
-    /// and forces a `.html` suffix in `3d` and `minimap` modes.
+    /// Resolve the effective output file path for single-file mode: defaults to
+    /// `output.ppm` (or `<output_dir>/<filename>.<ext>` when `--output-dir` is
+    /// given without `-o`), and forces a `.html` suffix in `3d` and `minimap` modes.
     pub fn resolved_single_output(&self, input: &std::path::Path) -> PathBuf {
         let base = if let Some(ref out) = self.output {
             out.clone()
@@ -104,6 +105,7 @@ impl CliConfig {
 pub const HELP_TEXT: &str = "\
 Usage: binary-visualizer [OPTIONS] <INPUT>
        binary-visualizer --batch-dir <DIR> [OPTIONS]
+       binary-visualizer ppm-labels --ppm-dir <DIR> --framerate <FPS> --output <FILE> [--pad <N>]
 
 Visualize byte patterns in binary files as a 2D byte-pair PPM heatmap,
 a 3D byte-triplet Three.js HTML point cloud, or an interactive HTML minimap.
@@ -122,6 +124,9 @@ Options:
       --jobs <N>           Parallel worker threads for --batch-dir (0 = auto) [default: 0]
   -h, --help               Print help
   -V, --version            Print version
+
+Subcommands:
+  ppm-labels               Write an .ssa subtitle track labeling each PPM frame for ffmpeg
 ";
 
 fn next_value<I>(flag_name: &str, inline: Option<String>, iter: &mut I) -> Result<String, String>
@@ -141,9 +146,14 @@ where
     I: IntoIterator<Item = S>,
     S: Into<String>,
 {
-    let mut iter = args.into_iter().map(Into::into);
+    let mut iter = args.into_iter().map(Into::into).peekable();
     // Skip argv[0]
     let _program = iter.next();
+
+    if iter.peek().map(String::as_str) == Some("ppm-labels") {
+        iter.next();
+        return parse_ppm_labels_args(&mut iter);
+    }
 
     let mut input: Option<PathBuf> = None;
     let mut output: Option<PathBuf> = None;
@@ -275,6 +285,76 @@ where
         batch_dir,
         output_dir,
         jobs,
+    }))
+}
+
+fn parse_ppm_labels_args<I>(iter: &mut I) -> Result<CliAction, String>
+where
+    I: Iterator<Item = String>,
+{
+    let mut ppm_dir: Option<PathBuf> = None;
+    let mut framerate: Option<f64> = None;
+    let mut output: Option<PathBuf> = None;
+    let mut pad = DEFAULT_LABEL_PAD;
+
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            return Ok(CliAction::Help);
+        }
+
+        let (flag, inline_val) = if let Some(rest) = arg.strip_prefix("--") {
+            match rest.split_once('=') {
+                Some((k, v)) => (format!("--{k}"), Some(v.to_string())),
+                None => (arg.clone(), None),
+            }
+        } else if let Some(v) = arg.strip_prefix("-o=") {
+            ("-o".to_string(), Some(v.to_string()))
+        } else {
+            (arg.clone(), None)
+        };
+
+        match flag.as_str() {
+            "--ppm-dir" => {
+                let v = next_value(&flag, inline_val, iter)?;
+                ppm_dir = Some(PathBuf::from(v));
+            }
+            "--framerate" => {
+                let v = next_value(&flag, inline_val, iter)?;
+                let parsed = v.parse::<f64>().map_err(|_| {
+                    format!("invalid --framerate value '{v}': expected positive number")
+                })?;
+                if !parsed.is_finite() || parsed <= 0.0 {
+                    return Err("--framerate must be a positive finite number".to_string());
+                }
+                framerate = Some(parsed);
+            }
+            "-o" | "--output" => {
+                let v = next_value(&flag, inline_val, iter)?;
+                output = Some(PathBuf::from(v));
+            }
+            "--pad" => {
+                let v = next_value(&flag, inline_val, iter)?;
+                pad = v.parse::<u32>().map_err(|_| {
+                    format!("invalid --pad value '{v}': expected non-negative integer")
+                })?;
+            }
+            other => {
+                return Err(format!(
+                    "unknown argument '{other}' for ppm-labels (try --help)"
+                ));
+            }
+        }
+    }
+
+    let ppm_dir = ppm_dir.ok_or_else(|| "ppm-labels requires --ppm-dir <DIR>".to_string())?;
+    let framerate = framerate.ok_or_else(|| "ppm-labels requires --framerate <FPS>".to_string())?;
+    let output = output.ok_or_else(|| "ppm-labels requires --output <FILE>".to_string())?;
+
+    Ok(CliAction::PpmLabels(PpmLabelsConfig {
+        ppm_dir,
+        framerate,
+        output,
+        pad,
     }))
 }
 

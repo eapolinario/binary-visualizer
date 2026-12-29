@@ -286,3 +286,39 @@ fn parallel_batch_dir_processing() {
     assert!(!out_dir.join("ignored.bin.ppm").exists());
     assert!(!out_dir.join("nested.ppm").exists());
 }
+
+#[test]
+fn ppm_labels_subcommand_generates_ssa() {
+    let tmp = TempDir::new("ppm-labels");
+    let ppm_dir = tmp.path().join("frames");
+    fs::create_dir_all(&ppm_dir).unwrap();
+    fs::write(ppm_dir.join("a.ppm"), "P3\n# comment\n256 256\n255\n").unwrap();
+    fs::write(ppm_dir.join("b,test.ppm"), "P3\n256 256\n255\n").unwrap();
+    let ssa_path = tmp.path().join("labels.ssa");
+
+    let output = cli_cmd()
+        .args([
+            "ppm-labels",
+            "--ppm-dir",
+            ppm_dir.to_str().unwrap(),
+            "--framerate",
+            "4",
+            "--output",
+            ssa_path.to_str().unwrap(),
+            "--pad",
+            "60",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "ppm-labels failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let ssa = fs::read_to_string(&ssa_path).unwrap();
+    assert!(ssa.contains("PlayResX: 256"));
+    assert!(ssa.contains("PlayResY: 316"));
+    assert!(ssa.contains("Dialogue: 0,0:00:00.00,0:00:00.25,Label,,0,0,20,,a.ppm"));
+    assert!(ssa.contains(r"Dialogue: 0,0:00:00.25,0:00:00.50,Label,,0,0,20,,b\,test.ppm"));
+}
