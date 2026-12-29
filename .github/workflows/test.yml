@@ -26,3 +26,35 @@ jobs:
 
       - name: Run tests
         run: make test
+
+  rust-test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Run Rust tests
+        run: |
+          if [ -f Cargo.toml ]; then
+            cargo test --workspace
+          else
+            cargo test --manifest-path wasm/Cargo.toml
+          fi
+
+      - name: Run Clippy
+        run: |
+          if [ -f Cargo.toml ]; then
+            cargo clippy --workspace --all-targets -- -D warnings
+          else
+            cargo clippy --manifest-path wasm/Cargo.toml --all-targets
+          fi
+
+      # Note: Enable web/docs sync check once Wave 2 syncs docs/visualize.html:
+      # - name: Check web/docs sync
+      #   run: diff -u web/index.html docs/visualize.html

@@ -5,6 +5,11 @@ __pycache__/
 test_files/
 
 # Rust / WASM build artifacts
+/target/
 wasm/target/
 web/pkg/
+
+# Nix / direnv
+.direnv
+result
 
