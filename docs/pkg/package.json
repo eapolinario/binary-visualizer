@@ -1,0 +1,13 @@
+{
+  "name": "binary-visualizer-wasm",
+  "type": "module",
+  "version": "0.1.0",
+  "files": [
+    "binary_visualizer_wasm_bg.wasm",
+    "binary_visualizer_wasm.js"
+  ],
+  "main": "binary_visualizer_wasm.js",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

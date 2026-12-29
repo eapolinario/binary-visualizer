@@ -1,0 +1,7 @@
+[package]
+name = "binary-visualizer-core"
+version = "0.1.0"
+edition = "2021"
+description = "Core byte-analysis algorithms for binary visualization (2D pairs, 3D triplets, minimap)"
+
+[dependencies]

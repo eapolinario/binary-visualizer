@@ -1,0 +1,12 @@
+[package]
+name = "binary-visualizer-cli"
+version = "0.1.0"
+edition = "2021"
+description = "Fast native CLI for binary file byte-pattern visualization (2D, 3D, minimap)"
+
+[[bin]]
+name = "binary-visualizer"
+path = "src/main.rs"
+
+[dependencies]
+binary-visualizer-core = { path = "../core" }
