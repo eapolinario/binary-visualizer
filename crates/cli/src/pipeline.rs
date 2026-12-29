@@ -1,5 +1,6 @@
+use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, ErrorKind};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -154,7 +155,15 @@ fn run_batch(batch_dir: &Path, config: &CliConfig) -> Result<(), String> {
         // Follow symlinks so symlinked binaries are processed just like `find -L -type f`.
         if let Ok(meta) = fs::metadata(&path) {
             if meta.is_file() {
-                files.push(path);
+                match File::open(&path) {
+                    Ok(_) => files.push(path),
+                    Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                        eprintln!("Skipping unreadable file '{}': {e}", path.display());
+                    }
+                    Err(e) => {
+                        return Err(format!("failed to open '{}': {e}", path.display()));
+                    }
+                }
             }
         }
     }
@@ -190,11 +199,13 @@ fn run_batch(batch_dir: &Path, config: &CliConfig) -> Result<(), String> {
                     break;
                 }
                 let input = &files_ref[idx];
-                let file_name = match input.file_name() {
-                    Some(name) => name.to_string_lossy().into_owned(),
-                    None => continue,
+                let Some(file_name) = input.file_name() else {
+                    continue;
                 };
-                let output = output_dir_ref.join(format!("{file_name}.{ext}"));
+                let mut out_name = OsString::from(file_name);
+                out_name.push(".");
+                out_name.push(ext);
+                let output = output_dir_ref.join(out_name);
                 if let Err(err) = process_file(
                     input,
                     &output,

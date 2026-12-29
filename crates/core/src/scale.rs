@@ -108,6 +108,6 @@ pub fn brightness(value: u64, max_value: u64, scale: Scale) -> u8 {
 
     let ratio = ratio.clamp(0.0, 1.0);
     let scaled = ratio * 255.0;
-    // Ensure the faintest non-zero value is not pure black (min 1).
-    (scaled.round() as u8).max(1)
+    // Match Python's round-half-to-even and ensure non-zero values stay visible (min 1).
+    (scaled.round_ties_even() as u8).max(1)
 }

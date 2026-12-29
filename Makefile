@@ -104,7 +104,7 @@ bin-ppm:
 		echo "BIN_DIR '$(BIN_DIR)' does not exist"; \
 		exit 1; \
 	fi
-	@if [ -z "$$(find $(BIN_DIR) -maxdepth 1 -type f -print -quit)" ]; then \
+	@if [ -z "$$(find -L "$(BIN_DIR)" -maxdepth 1 -type f -print -quit)" ]; then \
 		echo "No files found in $(BIN_DIR)"; \
 		exit 1; \
 	fi
@@ -117,5 +117,5 @@ bin-ppm:
 
 # For every binary in BIN_DIR, generate a PPM and assemble them into a video.
 bin-video:
-	$(MAKE) --no-print-directory bin-ppm BIN_DIR=$(BIN_DIR) PPM_DIR=$(PPM_DIR) SCALE=$(SCALE) BIN_JOBS=$(BIN_JOBS)
+	$(MAKE) --no-print-directory bin-ppm BIN_DIR=$(BIN_DIR) PPM_DIR=$(PPM_DIR) SCALE=$(SCALE) BIN_JOBS=$(BIN_JOBS) MODE=2d
 	$(MAKE) --no-print-directory ppm-video PPM_DIR=$(PPM_DIR) PPM_VIDEO_OUTPUT=$(if $(PPM_VIDEO_OUTPUT),$(PPM_VIDEO_OUTPUT),$(abspath $(PPM_DIR))/output.mp4)

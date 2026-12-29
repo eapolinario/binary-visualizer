@@ -423,7 +423,7 @@ def write_threejs_3d(
     triplets = [(coords, count) for coords, count in counts.items() if count > 0]
     total_triplets = len(triplets)
 
-    if total_triplets > max_points:
+    if max_points > 0 and total_triplets > max_points:
         print(f"Sampling {max_points:,} of {total_triplets:,} triplets for performance")
         triplets = heapq.nlargest(max_points, triplets, key=lambda item: item[1])
 

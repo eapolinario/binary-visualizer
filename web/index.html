@@ -538,9 +538,17 @@
 
   // Animation loop
   let animating = false;
+  let animFrameId = null;
+  function stopAnimation() {
+    animating = false;
+    if (animFrameId !== null) {
+      cancelAnimationFrame(animFrameId);
+      animFrameId = null;
+    }
+  }
   function animate() {
     if (!animating) return;
-    requestAnimationFrame(animate);
+    animFrameId = requestAnimationFrame(animate);
     controls.update();
     renderer.render(scene, camera);
   }
@@ -679,14 +687,14 @@
     const mode = modeSelect.value;
 
     if (mode === "2d") {
-      animating = false;
+      stopAnimation();
       threeWrap.style.display = "none";
       minimapWrap.style.display = "none";
       freeCurrentMinimap();
       render2D();
       canvasWrap.style.display = "flex";
     } else if (mode === "minimap") {
-      animating = false;
+      stopAnimation();
       canvasWrap.style.display = "none";
       threeWrap.style.display = "none";
       renderMinimap();
@@ -705,21 +713,33 @@
   }
 
   // --- File handling ---
+  let latestLoadId = 0;
   function handleFile(file) {
     if (!wasmReady) return;
+    const loadId = ++latestLoadId;
     loading.style.display = "block";
     statsEl.textContent = "";
-    currentFileName = file.name;
-    selectedMinimapByte = null;
-    freeCurrentMinimap();
 
     const reader = new FileReader();
     reader.onload = () => {
-      currentBytes = new Uint8Array(reader.result);
-      render();
-      loading.style.display = "none";
+      if (loadId !== latestLoadId) return;
+      try {
+        currentFileName = file.name;
+        selectedMinimapByte = null;
+        freeCurrentMinimap();
+        currentBytes = new Uint8Array(reader.result);
+        render();
+      } catch (err) {
+        console.error("Failed to render file:", err);
+        statsEl.textContent = "Failed to visualize file. See console for details.";
+      } finally {
+        if (loadId === latestLoadId) {
+          loading.style.display = "none";
+        }
+      }
     };
     reader.onerror = () => {
+      if (loadId !== latestLoadId) return;
       console.error("File read failed:", reader.error);
       loading.style.display = "none";
       statsEl.textContent = "Failed to read file. Please try again.";

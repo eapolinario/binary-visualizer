@@ -2,24 +2,16 @@
 default:
     @just --list
 
-# Build Rust workspace (or WASM crate if root Cargo.toml is not present)
+# Build Rust workspace
 build:
-    @if [ -f Cargo.toml ]; then \
-        cargo build --workspace; \
-    else \
-        cargo build --manifest-path wasm/Cargo.toml; \
-    fi
+    cargo build --workspace
 
 # Run all test suites (Rust and Python)
 test: test-rust test-py
 
 # Run Rust tests
 test-rust:
-    @if [ -f Cargo.toml ]; then \
-        cargo test --workspace; \
-    else \
-        cargo test --manifest-path wasm/Cargo.toml; \
-    fi
+    cargo test --workspace
 
 # Run Python tests
 test-py:
@@ -49,21 +41,13 @@ serve: wasm
 
 # Format Rust and Python sources
 fmt:
-    @if [ -f Cargo.toml ]; then \
-        cargo fmt --all; \
-    else \
-        cargo fmt --manifest-path wasm/Cargo.toml; \
-    fi
+    cargo fmt --all
     uv run ruff format .
 
 # Lint Rust and Python sources
 lint:
-    @if [ -f Cargo.toml ]; then \
-        cargo clippy --workspace --all-targets -- -D warnings; \
-    else \
-        cargo clippy --manifest-path wasm/Cargo.toml --all-targets; \
-    fi
-    uv run ruff check
+    cargo clippy --workspace --all-targets -- -D warnings
+    uv run ruff check visualize.py tests/test_visualize.py
 
 # Clean build artifacts
 clean:

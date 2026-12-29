@@ -27,6 +27,9 @@ jobs:
       - name: Run tests
         run: make test
 
+      - name: Lint Python
+        run: uv run --with ruff ruff check visualize.py tests/test_visualize.py
+
   rust-test:
     runs-on: ubuntu-latest
 
@@ -38,12 +41,16 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
 
       - name: Check Rust formatting
         run: cargo fmt --all -- --check
 
       - name: Run Rust tests
         run: cargo test --workspace
+
+      - name: Check WASM target build
+        run: cargo check -p binary-visualizer-wasm --target wasm32-unknown-unknown
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings

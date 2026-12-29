@@ -227,9 +227,12 @@ pub fn write_3d_html(
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x0e0e0e);
 
+  const width = container.clientWidth || 700;
+  const height = container.clientHeight || 700;
+
   const camera = new THREE.PerspectiveCamera(
     50,
-    container.clientWidth / container.clientHeight,
+    width / height,
     1,
     2000
   );
@@ -237,7 +240,7 @@ pub fn write_3d_html(
 
   const renderer = new THREE.WebGLRenderer({{ antialias: true }});
   renderer.setPixelRatio(window.devicePixelRatio);
-  renderer.setSize(container.clientWidth, container.clientHeight);
+  renderer.setSize(width, height);
   container.appendChild(renderer.domElement);
 
   const controls = new OrbitControls(camera, renderer.domElement);

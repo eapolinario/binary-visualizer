@@ -10,6 +10,29 @@ Point it at a binary, it renders a 256x256 grayscale PPM where each pixel repres
 
 ## Quickstart
 
+### Nix dev shell & Rust CLI (recommended)
+
+With Nix flakes enabled:
+
+```bash
+nix develop        # or: direnv allow
+just build         # builds crates/core, crates/cli, and wasm
+just test          # runs Rust workspace tests + Python tests
+just wasm          # compiles WASM bundle into web/pkg/
+just sync-web      # syncs web/ frontend and pkg/ into docs/
+```
+
+Build or run the native `binary-visualizer` CLI directly (zero Python/Plotly dependency):
+
+```bash
+nix build          # produces ./result/bin/binary-visualizer
+cargo run --release -p binary-visualizer-cli -- --mode 3d -o out.html /path/to/binary
+cargo run --release -p binary-visualizer-cli -- --mode minimap -o minimap.html /path/to/binary
+cargo run --release -p binary-visualizer-cli -- --batch-dir /bin --output-dir /tmp/frames --mode 2d --jobs 0
+```
+
+### Python CLI
+
 Requirements: Python 3.11+, [uv](https://github.com/astral-sh/uv) for running scripts, and `ffmpeg` if you want to build videos.
 
 Generate a single heatmap:
@@ -59,7 +82,7 @@ make run-3d INPUT=/bin/ls OUTPUT_DIR=. SCALE=log
 # Open ls.html in your browser
 ```
 
-**Note:** 3D mode requires Plotly. Install with `uv pip install plotly` if needed.
+**Note:** 3D mode defaults to a lightweight standalone Three.js HTML renderer (`--renderer threejs`, no Plotly dependency). Pass `--renderer plotly` if you want a Plotly HTML output (`uv pip install plotly`).
 
 **Features:**
 - **Interactive rotation**: Click and drag to rotate the 3D space
@@ -99,10 +122,10 @@ Parameters:
 - `BIN_DIR`: Directory containing binary files to process (required)
 - `PPM_DIR`: Output directory for generated PPM files (required)
 - `SCALE`: Tone-mapping mode (`log`, `sqrt`, or `linear`, default: `log`)
-- `BIN_JOBS`: Number of parallel jobs (default: `0` = sequential)
-- `MODE`: Visualization mode (`2d` or `3d`, default: `2d`)
+- `BIN_JOBS`: Number of parallel worker processes (`0` = auto CPU count, `1` = sequential, default: `0`)
+- `MODE`: Visualization mode (`2d`, `3d`, or `minimap`, default: `2d`)
 
-**Note:** When using `MODE=3d`, output files will be `.html` instead of `.ppm`.
+**Note:** When using `MODE=3d` or `MODE=minimap`, output files will be `.html` instead of `.ppm`.
 
 ## Video generation
 

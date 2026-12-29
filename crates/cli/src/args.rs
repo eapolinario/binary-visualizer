@@ -258,6 +258,13 @@ where
         _ => {}
     }
 
+    if batch_dir.is_some() && output.is_some() {
+        return Err(
+            "cannot combine --batch-dir with -o/--output; use --output-dir <DIR> instead"
+                .to_string(),
+        );
+    }
+
     Ok(CliAction::Run(CliConfig {
         input,
         output,
@@ -349,6 +356,7 @@ mod tests {
         assert!(parse_args(["binary-visualizer"]).is_err());
         assert!(parse_args(["binary-visualizer", "--bins", "0", "a.bin"]).is_err());
         assert!(parse_args(["binary-visualizer", "--batch-dir", "d", "a.bin"]).is_err());
+        assert!(parse_args(["binary-visualizer", "--batch-dir", "d", "-o", "out"]).is_err());
         assert!(parse_args(["binary-visualizer", "--mode", "4d", "a.bin"]).is_err());
         assert!(parse_args(["binary-visualizer", "--scale", "cube", "a.bin"]).is_err());
     }
