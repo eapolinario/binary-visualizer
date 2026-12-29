@@ -1,9 +1,13 @@
-"""Binary byte-pair visualizer.
+"""Binary file visualizer.
 
-This module scans a binary file with a sliding two-byte window, interprets each
-pair as coordinates on a 256x256 plane, and emits a grayscale PPM heatmap where
-more frequent pairs appear brighter. Counts are stored in a dictionary keyed by
-``(x, y)`` pairs for direct lookups.
+This module scans a binary file and renders one of three visualizations:
+
+- ``2d``: scans consecutive byte pairs as coordinates on a 256x256 plane and
+  emits a grayscale PPM heatmap.
+- ``3d``: scans consecutive byte triplets and emits an interactive 3D Plotly
+  HTML scatter plot.
+- ``minimap``: computes byte-value frequencies and binned offset distributions
+  and emits an interactive HTML minimap.
 """
 # /// script
 # dependencies = [
@@ -15,9 +19,10 @@ more frequent pairs appear brighter. Counts are stored in a dictionary keyed by
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import mmap
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import DefaultDict, Tuple
 
@@ -31,16 +36,18 @@ except ImportError:
     PLOTLY_AVAILABLE = False
 
 
+DEFAULT_MINIMAP_BINS = 1024
+
 GridCounts = DefaultDict[Tuple[int, int], int]
 Grid3DCounts = DefaultDict[Tuple[int, int, int], int]
-BytePositions = DefaultDict[int, list]
+ByteBins = dict[int, list[int]]
 
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Scan a binary file with a sliding byte window and render a 256x256 "
-            "PPM heatmap where brighter pixels represent more frequent pairs."
+            "Visualize byte patterns in a binary file as a 2D byte-pair PPM "
+            "heatmap, a 3D byte-triplet HTML plot, or an interactive HTML minimap."
         )
     )
     parser.add_argument("input", type=Path, help="Path to the input binary file")
@@ -49,7 +56,11 @@ def parse_args() -> argparse.Namespace:
         "--output",
         type=Path,
         default=Path("output.ppm"),
-        help="Destination path for the generated PPM image (default: output.ppm)",
+        help=(
+            "Destination output path (default: output.ppm). Written directly as "
+            "PPM in '2d' mode; in '3d' and 'minimap' modes the suffix is "
+            "replaced with '.html'."
+        ),
     )
     parser.add_argument(
         "--scale",
@@ -57,7 +68,7 @@ def parse_args() -> argparse.Namespace:
         default="log",
         help=(
             "Tone-mapping curve for brightness. 'log' (default) highlights rare "
-            "pairs, 'sqrt' is softer, and 'linear' matches the raw counts."
+            "values, 'sqrt' is softer, and 'linear' matches the raw counts."
         ),
     )
     parser.add_argument(
@@ -123,26 +134,49 @@ def scan_triplets(path: Path) -> Grid3DCounts:
     return counts
 
 
-def scan_byte_positions(path: Path) -> tuple[BytePositions, int]:
-    """Return a mapping of byte value to file offsets, plus total file size.
+def scan_byte_bins(
+    path: Path, num_bins: int = DEFAULT_MINIMAP_BINS
+) -> tuple[ByteBins, list[int], int]:
+    """Return binned byte counts, per-byte totals, and total file size.
 
-    For each byte value (0-255), records every offset in the file where that
-    value appears. Uses memory mapping for efficient sequential access.
+    Scans the file directly into ``num_bins`` positional buckets per byte value
+    using integer bin boundaries equivalent to ``offset * num_bins // file_size``,
+    keeping memory usage bounded at ``O(256 * num_bins)`` regardless of file size.
     """
 
-    positions: BytePositions = defaultdict(list)
+    if num_bins < 1:
+        raise ValueError("num_bins must be >= 1")
+
+    bin_data: ByteBins = {}
+    freq = [0] * 256
 
     file_size = path.stat().st_size
     if file_size == 0:
-        return positions, 0
+        return bin_data, freq, 0
 
-    with path.open("rb") as handle:
-        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mm:
-            with memoryview(mm) as mv:
-                for i, b in enumerate(tqdm(mv, desc="Scanning byte positions", unit="bytes")):
-                    positions[b].append(i)
+    with (
+        path.open("rb") as handle,
+        mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as mm,
+        memoryview(mm) as mv,
+        tqdm(total=file_size, desc="Scanning byte bins", unit="bytes") as pbar,
+    ):
+        for idx in range(num_bins):
+            start = (idx * file_size + num_bins - 1) // num_bins
+            end = ((idx + 1) * file_size + num_bins - 1) // num_bins
+            if start >= end:
+                continue
+            with mv[start:end] as chunk:
+                counts = Counter(chunk)
+            for byte_val, count in counts.items():
+                freq[byte_val] += count
+                bins = bin_data.get(byte_val)
+                if bins is None:
+                    bins = [0] * num_bins
+                    bin_data[byte_val] = bins
+                bins[idx] = count
+            pbar.update(end - start)
 
-    return positions, file_size
+    return bin_data, freq, file_size
 
 
 def max_count(counts: GridCounts) -> int:
@@ -327,7 +361,12 @@ def write_plotly_3d(
 
 
 def write_minimap_html(
-    positions: BytePositions, file_size: int, output: Path, scale: str
+    bin_data: ByteBins,
+    freq: list[int],
+    file_size: int,
+    output: Path,
+    scale: str,
+    num_bins: int = DEFAULT_MINIMAP_BINS,
 ) -> None:
     """Write an interactive byte-value minimap as a self-contained HTML file.
 
@@ -337,29 +376,12 @@ def write_minimap_html(
     occurs throughout the file.
     """
 
-    # Compute frequency for each byte value
-    freq = [len(positions.get(b, [])) for b in range(256)]
+    if num_bins < 1:
+        raise ValueError("num_bins must be >= 1")
+    if len(freq) != 256:
+        raise ValueError("freq must have exactly 256 entries")
+
     peak_freq = max(freq) if freq else 0
-
-    # Bin positions into buckets for the location bar.  Using 1024 bins
-    # keeps the display fast even for large files while still giving good
-    # resolution.
-    num_bins = 1024
-
-    # Pre-compute binned data for every byte value so the JS side only
-    # needs a compact lookup table.
-    import json
-
-    bin_data: dict[int, list[int]] = {}
-    for byte_val in range(256):
-        if not positions.get(byte_val):
-            continue
-        bins = [0] * num_bins
-        for offset in positions[byte_val]:
-            idx = offset * num_bins // file_size if file_size else 0
-            idx = min(idx, num_bins - 1)
-            bins[idx] += 1
-        bin_data[byte_val] = bins
 
     # Brightness values for each byte (used by the minimap strip)
     bright = [brightness(f, peak_freq, scale) for f in freq]
@@ -406,7 +428,7 @@ def write_minimap_html(
   <div class="detail">
     <h2 id="heading">Click a row in the minimap&hellip;</h2>
     <p class="info" id="info">&nbsp;</p>
-    <canvas id="locbar" width="1024" height="48"></canvas>
+    <canvas id="locbar" width="{num_bins}" height="48"></canvas>
     <div class="legend"><span>Offset 0</span><span>{file_size:,}</span></div>
   </div>
 </div>
@@ -445,7 +467,10 @@ function showByte(byteVal) {{
   const bins = binData[byteVal.toString()];
   if (!bins) return;
 
-  const maxBin = Math.max(...bins);
+  let maxBin = 0;
+  for (let i = 0; i < bins.length; i++) {{
+    if (bins[i] > maxBin) maxBin = bins[i];
+  }}
   if (maxBin === 0) return;
 
   for (let i = 0; i < numBins; i++) {{
@@ -483,8 +508,8 @@ def main() -> None:
         peak = max_count_3d(counts_3d)
         write_plotly_3d(counts_3d, peak, args.output, args.scale)
     else:  # minimap mode
-        positions, file_size = scan_byte_positions(args.input)
-        write_minimap_html(positions, file_size, args.output, args.scale)
+        bin_data, freq, file_size = scan_byte_bins(args.input)
+        write_minimap_html(bin_data, freq, file_size, args.output, args.scale)
 
 
 if __name__ == "__main__":

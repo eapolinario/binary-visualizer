@@ -121,29 +121,55 @@ def test_3d_mode_integration(tmp_path: Path) -> None:
     assert "linear scale" in content.lower()
 
 
-def test_scan_byte_positions(tmp_path: Path) -> None:
+def test_scan_byte_bins(tmp_path: Path) -> None:
     data = bytes([0, 1, 2, 0, 1, 0])
     target = tmp_path / "sample.bin"
     target.write_bytes(data)
 
-    positions, file_size = visualize.scan_byte_positions(target)
+    num_bins = 6
+    bin_data, freq, file_size = visualize.scan_byte_bins(target, num_bins=num_bins)
 
     assert file_size == 6
-    assert sorted(positions[0]) == [0, 3, 5]
-    assert sorted(positions[1]) == [1, 4]
-    assert positions[2] == [2]
+    assert freq[0] == 3
+    assert freq[1] == 2
+    assert freq[2] == 1
+    assert freq[3] == 0
+    assert bin_data[0] == [1, 0, 0, 1, 0, 1]
+    assert bin_data[1] == [0, 1, 0, 0, 1, 0]
+    assert bin_data[2] == [0, 0, 1, 0, 0, 0]
     # Byte value 3 never appears
-    assert 3 not in positions
+    assert 3 not in bin_data
 
 
-def test_scan_byte_positions_empty(tmp_path: Path) -> None:
+def test_scan_byte_bins_matches_integer_formula(tmp_path: Path) -> None:
+    data = bytes((i * 37 + 13) % 256 for i in range(137))
+    target = tmp_path / "sample.bin"
+    target.write_bytes(data)
+
+    for num_bins in (1, 7, 16, 1024):
+        bin_data, freq, file_size = visualize.scan_byte_bins(target, num_bins=num_bins)
+        assert file_size == len(data)
+
+        expected_bins: dict[int, list[int]] = {}
+        expected_freq = [0] * 256
+        for offset, byte_val in enumerate(data):
+            expected_freq[byte_val] += 1
+            idx = offset * num_bins // file_size
+            expected_bins.setdefault(byte_val, [0] * num_bins)[idx] += 1
+
+        assert freq == expected_freq
+        assert bin_data == expected_bins
+
+
+def test_scan_byte_bins_empty(tmp_path: Path) -> None:
     target = tmp_path / "empty.bin"
     target.write_bytes(b"")
 
-    positions, file_size = visualize.scan_byte_positions(target)
+    bin_data, freq, file_size = visualize.scan_byte_bins(target)
 
     assert file_size == 0
-    assert len(positions) == 0
+    assert bin_data == {}
+    assert freq == [0] * 256
 
 
 def test_write_minimap_html(tmp_path: Path) -> None:
@@ -151,16 +177,36 @@ def test_write_minimap_html(tmp_path: Path) -> None:
     input_file = tmp_path / "test.bin"
     input_file.write_bytes(data)
 
-    positions, file_size = visualize.scan_byte_positions(input_file)
+    num_bins = 64
+    bin_data, freq, file_size = visualize.scan_byte_bins(input_file, num_bins=num_bins)
     output_path = tmp_path / "minimap.html"
 
-    visualize.write_minimap_html(positions, file_size, output_path, "log")
+    visualize.write_minimap_html(
+        bin_data, freq, file_size, output_path, "log", num_bins=num_bins
+    )
 
     assert output_path.exists()
     content = output_path.read_text()
     assert "Binary Minimap" in content
     assert "log" in content
     assert "minimap" in content.lower()
+    assert f'<canvas id="locbar" width="{num_bins}" height="48"></canvas>' in content
+    assert f"const numBins = {num_bins};" in content
+
+
+def test_write_minimap_html_empty(tmp_path: Path) -> None:
+    input_file = tmp_path / "empty.bin"
+    input_file.write_bytes(b"")
+
+    bin_data, freq, file_size = visualize.scan_byte_bins(input_file)
+    output_path = tmp_path / "empty_minimap.html"
+
+    visualize.write_minimap_html(bin_data, freq, file_size, output_path, "linear")
+
+    assert output_path.exists()
+    content = output_path.read_text()
+    assert "File size: 0 bytes" in content
+    assert '<canvas id="locbar" width="1024" height="48"></canvas>' in content
 
 
 def test_minimap_mode_integration(tmp_path: Path) -> None:
