@@ -100,8 +100,7 @@ bin-ppm:
 		exit 1; \
 	fi
 	mkdir -p $(PPM_DIR)
-	find -L $(BIN_DIR) -readable -maxdepth 1 -type f -print0 | \
-		xargs -0 -P $(BIN_JOBS) -I{} sh -c 'name=$$(basename "$$1"); echo "Generating PPM for $$1"; $(MAKE) --no-print-directory run INPUT="$$1" OUTPUT="$(PPM_DIR)/$$name.ppm" SCALE=$(SCALE) MODE=$(MODE)' sh {}
+	uv run visualize.py --batch-dir "$(BIN_DIR)" --output-dir "$(PPM_DIR)" --mode $(MODE) --scale $(SCALE) --jobs $(BIN_JOBS)
 
 # For every binary in BIN_DIR, generate a PPM and assemble them into a video.
 bin-video:
