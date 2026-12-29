@@ -1,6 +1,6 @@
 use binary_visualizer_core::{
-    analyze_minimap, analyze_pairs, analyze_triplets, pack_triplets_f32, render_minimap_brightness,
-    render_pairs_rgba, Scale,
+    analyze_minimap, analyze_pairs, analyze_triplet_stats, analyze_triplets, pack_triplets_f32,
+    render_minimap_brightness, render_pairs_rgba, Scale,
 };
 use wasm_bindgen::prelude::*;
 
@@ -198,11 +198,11 @@ pub fn triplet_data(data: &[u8], scale: u8, max_points: u32) -> Vec<f32> {
 /// Return stats for triplet mode: [file_size, unique_triplets, max_count].
 #[wasm_bindgen]
 pub fn triplet_stats(data: &[u8]) -> Vec<u32> {
-    let analysis = analyze_triplets(data, 0);
+    let stats = analyze_triplet_stats(data);
     vec![
-        analysis.file_size.min(u32::MAX as u64) as u32,
-        analysis.unique_triplets.min(u32::MAX as u64) as u32,
-        analysis.max_count.min(u32::MAX as u64) as u32,
+        stats.file_size.min(u32::MAX as u64) as u32,
+        stats.unique_triplets.min(u32::MAX as u64) as u32,
+        stats.max_count.min(u32::MAX as u64) as u32,
     ]
 }
 

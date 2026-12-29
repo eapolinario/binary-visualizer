@@ -5,10 +5,10 @@ mod render;
 
 use std::process::ExitCode;
 
-use args::{parse_args, CliAction, HELP_TEXT};
+use args::{parse_args_os, CliAction, HELP_TEXT};
 
 fn main() -> ExitCode {
-    match parse_args(std::env::args()) {
+    match parse_args_os(std::env::args_os()) {
         Ok(CliAction::Help) => {
             print!("{HELP_TEXT}");
             ExitCode::SUCCESS

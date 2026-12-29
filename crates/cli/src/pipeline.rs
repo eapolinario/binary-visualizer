@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, ErrorKind};
@@ -95,6 +96,21 @@ pub fn process_file(
     Ok(())
 }
 
+fn resolve_destination_identity(output: &Path) -> io::Result<PathBuf> {
+    if output.exists() {
+        return fs::canonicalize(output);
+    }
+    let parent = match output.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let canon_parent = fs::canonicalize(parent)?;
+    match output.file_name() {
+        Some(name) => Ok(canon_parent.join(name)),
+        None => Ok(canon_parent),
+    }
+}
+
 pub fn run(config: &CliConfig) -> Result<(), String> {
     if let Some(ref batch_dir) = config.batch_dir {
         run_batch(batch_dir, config)
@@ -104,6 +120,19 @@ pub fn run(config: &CliConfig) -> Result<(), String> {
             .as_deref()
             .ok_or_else(|| "missing input file path".to_string())?;
         let output = config.resolved_single_output(input);
+
+        if let Ok(canon_input) = fs::canonicalize(input) {
+            if let Ok(canon_output) = resolve_destination_identity(&output) {
+                if canon_input == canon_output {
+                    return Err(format!(
+                        "output path '{}' collides with input path '{}'",
+                        output.display(),
+                        input.display()
+                    ));
+                }
+            }
+        }
+
         process_file(
             input,
             &output,
@@ -173,6 +202,88 @@ fn run_batch(batch_dir: &Path, config: &CliConfig) -> Result<(), String> {
         return Ok(());
     }
 
+    // Validate all batch destinations against every input path (accounting for
+    // directory aliases and symlinks) BEFORE starting any worker threads.
+    let canon_batch_dir = fs::canonicalize(batch_dir).map_err(|e| {
+        format!(
+            "failed to canonicalize batch directory '{}': {e}",
+            batch_dir.display()
+        )
+    })?;
+    let canon_output_dir = fs::canonicalize(&output_dir).map_err(|e| {
+        format!(
+            "failed to canonicalize output directory '{}': {e}",
+            output_dir.display()
+        )
+    })?;
+
+    let mut input_identities: HashSet<PathBuf> = HashSet::with_capacity(files.len() * 2);
+    for input in &files {
+        if let Some(name) = input.file_name() {
+            input_identities.insert(canon_batch_dir.join(name));
+        }
+        let canon_target = fs::canonicalize(input).map_err(|e| {
+            format!(
+                "failed to canonicalize input file '{}': {e}",
+                input.display()
+            )
+        })?;
+        input_identities.insert(canon_target);
+    }
+
+    let ext = config.mode.extension();
+    let mut tasks: Vec<(PathBuf, PathBuf)> = Vec::with_capacity(files.len());
+    let mut seen_outputs: HashSet<PathBuf> = HashSet::with_capacity(files.len());
+
+    for input in files {
+        let Some(file_name) = input.file_name() else {
+            continue;
+        };
+        let mut out_name = OsString::from(file_name);
+        out_name.push(".");
+        out_name.push(ext);
+        let output = output_dir.join(&out_name);
+        let entry_dest = canon_output_dir.join(&out_name);
+
+        if input_identities.contains(&entry_dest) {
+            return Err(format!(
+                "refusing to overwrite input file: batch output '{}' collides with an input in '{}'",
+                output.display(),
+                batch_dir.display()
+            ));
+        }
+
+        // Also check symlink targets when the destination already exists.
+        if output.exists() {
+            let canon_dest = fs::canonicalize(&output).map_err(|e| {
+                format!(
+                    "failed to canonicalize existing output '{}': {e}",
+                    output.display()
+                )
+            })?;
+            if input_identities.contains(&canon_dest) {
+                return Err(format!(
+                    "refusing to overwrite input file: batch output '{}' resolves to input '{}'",
+                    output.display(),
+                    canon_dest.display()
+                ));
+            }
+            if !seen_outputs.insert(canon_dest) {
+                return Err(format!(
+                    "duplicate batch output destination '{}'",
+                    output.display()
+                ));
+            }
+        } else if !seen_outputs.insert(entry_dest) {
+            return Err(format!(
+                "duplicate batch output destination '{}'",
+                output.display()
+            ));
+        }
+
+        tasks.push((input, output));
+    }
+
     let requested_jobs = if config.jobs == 0 {
         std::thread::available_parallelism()
             .map(NonZeroUsize::get)
@@ -180,35 +291,26 @@ fn run_batch(batch_dir: &Path, config: &CliConfig) -> Result<(), String> {
     } else {
         config.jobs
     };
-    let worker_count = requested_jobs.min(files.len()).max(1);
+    let worker_count = requested_jobs.min(tasks.len()).max(1);
 
     let next_idx = AtomicUsize::new(0);
     let errors: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
-    let ext = config.mode.extension();
 
     std::thread::scope(|scope| {
         for _ in 0..worker_count {
-            let files_ref = &files;
+            let tasks_ref = &tasks;
             let next_ref = &next_idx;
             let errors_ref = &errors;
-            let output_dir_ref = &output_dir;
 
             scope.spawn(move || loop {
                 let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                if idx >= files_ref.len() {
+                if idx >= tasks_ref.len() {
                     break;
                 }
-                let input = &files_ref[idx];
-                let Some(file_name) = input.file_name() else {
-                    continue;
-                };
-                let mut out_name = OsString::from(file_name);
-                out_name.push(".");
-                out_name.push(ext);
-                let output = output_dir_ref.join(out_name);
+                let (input, output) = &tasks_ref[idx];
                 if let Err(err) = process_file(
                     input,
-                    &output,
+                    output,
                     config.mode,
                     config.scale,
                     config.max_points,

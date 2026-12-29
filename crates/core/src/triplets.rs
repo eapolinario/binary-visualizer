@@ -9,6 +9,18 @@ const DENSE_TRIPLET_LEN: usize = 1 << 24; // 16,777,216 entries (128 MiB of u64)
 /// sparse `HashMap<u32, u64>` to a fixed-size dense `Vec<u64>` of length 2^24.
 pub const DEFAULT_TRIPLET_DENSE_THRESHOLD: usize = 2_000_000;
 
+/// Summary statistics for consecutive 3-byte triplets without materializing
+/// or sorting individual triplet entries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TripletStats {
+    /// Total number of input bytes processed.
+    pub file_size: u64,
+    /// Total number of distinct triplets with count > 0 across the entire input.
+    pub unique_triplets: u64,
+    /// Maximum triplet frequency across the entire input.
+    pub max_count: u64,
+}
+
 /// Result of scanning consecutive 3-byte triplets across a byte stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TripletAnalysis {
@@ -224,7 +236,7 @@ impl TripletAccumulator {
                 items.into_iter().map(|(k, c)| (unpack_key(k), c)).collect()
             }
             TripletStorage::Dense(dense) => {
-                if max_points == 0 {
+                if max_points == 0 || max_points >= DENSE_TRIPLET_LEN {
                     let mut items: Vec<(u32, u64)> = Vec::new();
                     for (key, &count) in dense.iter().enumerate() {
                         if count > 0 {
@@ -238,7 +250,9 @@ impl TripletAccumulator {
                     items.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
                     items.into_iter().map(|(k, c)| (unpack_key(k), c)).collect()
                 } else {
-                    let mut heap: BinaryHeap<WorstFirst> = BinaryHeap::with_capacity(max_points);
+                    // Grow on demand rather than eagerly reserving `max_points`,
+                    // avoiding OOM when a large upper bound is passed for sparse data.
+                    let mut heap: BinaryHeap<WorstFirst> = BinaryHeap::new();
                     for (key, &count) in dense.iter().enumerate() {
                         if count == 0 {
                             continue;
@@ -279,6 +293,37 @@ impl TripletAccumulator {
             max_count,
         }
     }
+
+    /// Finalize the accumulation and return only summary statistics without
+    /// allocating or sorting individual triplet entries.
+    pub fn finish_stats(self) -> TripletStats {
+        let (unique_triplets, max_count) = match self.storage {
+            TripletStorage::Sparse(map) => {
+                let unique = map.len() as u64;
+                let max = map.into_values().max().unwrap_or(0);
+                (unique, max)
+            }
+            TripletStorage::Dense(dense) => {
+                let mut unique = 0u64;
+                let mut max = 0u64;
+                for count in dense {
+                    if count > 0 {
+                        unique += 1;
+                        if count > max {
+                            max = count;
+                        }
+                    }
+                }
+                (unique, max)
+            }
+        };
+
+        TripletStats {
+            file_size: self.file_size,
+            unique_triplets,
+            max_count,
+        }
+    }
 }
 
 /// Analyze consecutive byte triplets in a single in-memory byte slice.
@@ -286,6 +331,14 @@ pub fn analyze_triplets(data: &[u8], max_points: usize) -> TripletAnalysis {
     let mut acc = TripletAccumulator::new();
     acc.push(data);
     acc.finish(max_points)
+}
+
+/// Compute only summary statistics for consecutive byte triplets without
+/// extracting or sorting individual entries.
+pub fn analyze_triplet_stats(data: &[u8]) -> TripletStats {
+    let mut acc = TripletAccumulator::new();
+    acc.push(data);
+    acc.finish_stats()
 }
 
 /// Pack a [`TripletAnalysis`] into `[x, y, z, brightness_0_to_1, ...]` floats

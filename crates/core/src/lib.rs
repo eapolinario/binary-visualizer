@@ -14,8 +14,8 @@ pub use minimap::{
 pub use pairs::{analyze_pairs, render_pairs_rgba, PairAccumulator, PairAnalysis};
 pub use scale::{brightness, ParseScaleError, Scale};
 pub use triplets::{
-    analyze_triplets, pack_triplets_f32, TripletAccumulator, TripletAnalysis,
-    DEFAULT_TRIPLET_DENSE_THRESHOLD,
+    analyze_triplet_stats, analyze_triplets, pack_triplets_f32, TripletAccumulator,
+    TripletAnalysis, TripletStats, DEFAULT_TRIPLET_DENSE_THRESHOLD,
 };
 
 #[cfg(test)]
@@ -320,5 +320,32 @@ mod tests {
         assert_eq!(bright[1], 128); // count 2 / 4
         assert_eq!(bright[2], 64); // count 1 / 4
         assert_eq!(bright[3], 0); // absent byte
+    }
+
+    #[test]
+    fn triplets_dense_large_max_points_and_stats_only() {
+        let data: Vec<u8> = (0..100u8).collect();
+        let mut dense_huge = TripletAccumulator::with_dense_threshold(10);
+        dense_huge.push(&data);
+        assert!(dense_huge.is_dense());
+        let res = dense_huge.finish(usize::MAX);
+        assert_eq!(res.unique_triplets, 98);
+        assert_eq!(res.entries.len(), 98);
+        assert_eq!(res.max_count, 1);
+
+        let mut dense_large_heap = TripletAccumulator::with_dense_threshold(10);
+        dense_large_heap.push(&data);
+        let res2 = dense_large_heap.finish(10_000_000);
+        assert_eq!(res2.entries.len(), 98);
+
+        let stats_sparse = analyze_triplet_stats(&data);
+        assert_eq!(stats_sparse.file_size, 100);
+        assert_eq!(stats_sparse.unique_triplets, 98);
+        assert_eq!(stats_sparse.max_count, 1);
+
+        let mut dense_stats_acc = TripletAccumulator::with_dense_threshold(10);
+        dense_stats_acc.push(&data);
+        assert!(dense_stats_acc.is_dense());
+        assert_eq!(dense_stats_acc.finish_stats(), stats_sparse);
     }
 }

@@ -154,8 +154,8 @@ fn mode_minimap_interactive_html() {
     let html = fs::read_to_string(&expected_html).unwrap();
     assert!(html.contains("Binary Minimap &mdash; sqrt scale"));
     assert!(html.contains("File size: 6 bytes"));
-    assert!(html.contains(r#"<canvas id="minimap" width="48" height="256"></canvas>"#));
-    assert!(html.contains(r#"<canvas id="locbar" width="64" height="48"></canvas>"#));
+    assert!(html.contains(r#"<canvas id="minimap" width="48" height="256""#));
+    assert!(html.contains(r#"<canvas id="locbar" width="64" height="48""#));
     assert!(html.contains("const numBins = 64;"));
     assert!(html.contains("const fileSize = 6;"));
     assert!(html.contains(r#""10":"#));
@@ -321,4 +321,121 @@ fn ppm_labels_subcommand_generates_ssa() {
     assert!(ssa.contains("PlayResY: 316"));
     assert!(ssa.contains("Dialogue: 0,0:00:00.00,0:00:00.25,Label,,0,0,20,,a.ppm"));
     assert!(ssa.contains(r"Dialogue: 0,0:00:00.25,0:00:00.50,Label,,0,0,20,,b\,test.ppm"));
+}
+
+#[test]
+fn rejects_output_input_collisions() {
+    let tmp = TempDir::new("collisions");
+    let dir = tmp.path().join("same");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a"), [1u8, 2, 3, 4]).unwrap();
+    let sentinel = b"DO NOT OVERWRITE";
+    fs::write(dir.join("a.ppm"), sentinel).unwrap();
+
+    // Same-directory batch collision: `a` -> `a.ppm` collides with input `a.ppm`
+    let batch_same = cli_cmd()
+        .args([
+            "--batch-dir",
+            dir.to_str().unwrap(),
+            "--output-dir",
+            dir.to_str().unwrap(),
+            "--mode",
+            "2d",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !batch_same.status.success(),
+        "expected batch same-dir collision to be rejected"
+    );
+    assert_eq!(fs::read(dir.join("a.ppm")).unwrap(), sentinel);
+
+    // Single-file collision: input == output
+    let single = cli_cmd()
+        .args([
+            "--mode",
+            "2d",
+            "-o",
+            dir.join("a.ppm").to_str().unwrap(),
+            dir.join("a.ppm").to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        !single.status.success(),
+        "expected single-file collision to be rejected"
+    );
+    assert_eq!(fs::read(dir.join("a.ppm")).unwrap(), sentinel);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // Directory symlink alias collision: output-dir symlinks to batch-dir
+        let alias_dir = tmp.path().join("alias_out");
+        symlink(&dir, &alias_dir).unwrap();
+        let batch_alias = cli_cmd()
+            .args([
+                "--batch-dir",
+                dir.to_str().unwrap(),
+                "--output-dir",
+                alias_dir.to_str().unwrap(),
+                "--mode",
+                "2d",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !batch_alias.status.success(),
+            "expected symlinked directory alias collision to be rejected"
+        );
+        assert_eq!(fs::read(dir.join("a.ppm")).unwrap(), sentinel);
+
+        // Symlinked output file pointing to an input file
+        let separate_out = tmp.path().join("separate_out");
+        fs::create_dir_all(&separate_out).unwrap();
+        symlink(dir.join("a.ppm"), separate_out.join("a.ppm")).unwrap();
+        let batch_link_file = cli_cmd()
+            .args([
+                "--batch-dir",
+                dir.to_str().unwrap(),
+                "--output-dir",
+                separate_out.to_str().unwrap(),
+                "--mode",
+                "2d",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            !batch_link_file.status.success(),
+            "expected symlinked output file collision to be rejected"
+        );
+        assert_eq!(fs::read(dir.join("a.ppm")).unwrap(), sentinel);
+    }
+}
+
+#[test]
+fn minimap_html_includes_accessible_byte_selector() {
+    let tmp = TempDir::new("minimap-a11y");
+    let input = tmp.path().join("sample.bin");
+    fs::write(&input, [0u8, 65, 65, 255]).unwrap();
+    let out = tmp.path().join("minimap.html");
+
+    let res = cli_cmd()
+        .args([
+            "--mode",
+            "minimap",
+            "-o",
+            out.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(res.status.success());
+
+    let html = fs::read_to_string(&out).unwrap();
+    assert!(html.contains(r#"<label for="byte-select">"#));
+    assert!(html.contains(r#"<select id="byte-select">"#));
+    assert!(html.contains(r#"tabindex="0" role="slider""#));
+    assert!(html.contains(r#"aria-live="polite""#));
 }

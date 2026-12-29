@@ -425,6 +425,12 @@ pub fn write_minimap_html(
   .minimap-label {{ font-size: 11px; color: #888; margin-bottom: 4px; }}
   canvas#minimap {{ cursor: pointer; border: 1px solid #444;
                     image-rendering: pixelated; }}
+  canvas#minimap:focus-visible {{ outline: 2px solid #6cf; outline-offset: 2px; }}
+  .byte-picker {{ display: flex; align-items: center; gap: 8px; margin-bottom: 10px;
+                  font-size: 12px; color: #aaa; }}
+  .byte-picker select {{ background: #2a2a2a; color: #e0e0e0; border: 1px solid #444;
+                         border-radius: 4px; padding: 3px 6px; font-family: monospace;
+                         font-size: 12px; }}
   .detail {{ width: 600px; }}
   .detail h2 {{ font-size: 14px; margin-bottom: 8px; }}
   .info {{ font-size: 12px; margin-bottom: 8px; color: #aaa; }}
@@ -440,17 +446,23 @@ pub fn write_minimap_html(
 <div class="container">
   <div class="minimap-wrap">
     <span class="minimap-label">Byte value (0x00 &ndash; 0xFF)</span>
-    <canvas id="minimap" width="48" height="256"></canvas>
+    <canvas id="minimap" width="48" height="256" tabindex="0" role="slider" aria-label="Byte frequency minimap from 0x00 to 0xFF" aria-valuemin="0" aria-valuemax="255"></canvas>
   </div>
-  <div class="detail">
-    <h2 id="heading">Click a row in the minimap&hellip;</h2>
+  <div class="detail" aria-live="polite">
+    <div class="byte-picker">
+      <label for="byte-select">Byte value</label>
+      <select id="byte-select">
+        <option value="">Select a byte (0x00&ndash;0xFF)&hellip;</option>
+      </select>
+    </div>
+    <h2 id="heading">Click a row or choose a byte value&hellip;</h2>
     <p class="info" id="info">&nbsp;</p>
-    <canvas id="locbar" width="{num_bins}" height="48"></canvas>
+    <canvas id="locbar" width="{num_bins}" height="48" role="img" aria-label="Positional distribution of the selected byte across file offsets"></canvas>
     <div class="legend"><span>Offset 0</span><span>{file_size_fmt}</span></div>
   </div>
 </div>
 <p class="hint">Each minimap row = one byte value. Brightness = frequency ({scale_str}).
-Click to see where that byte appears in the file.</p>
+Click a row, use the byte selector, or focus the minimap and press Arrow/Page/Home/End keys.</p>
 <script>
 const freq = ["##
     )?;
@@ -498,10 +510,29 @@ const fileSize = {file_size};
 // --- Draw minimap strip ---
 const mc = document.getElementById("minimap");
 const mctx = mc.getContext("2d");
+const byteSelect = document.getElementById("byte-select");
+let selectedByte = null;
+
+function drawMinimap(highlightByte) {{
+  for (let b = 0; b < 256; b++) {{
+    const v = bright[b];
+    mctx.fillStyle = `rgb(${{v}},${{v}},${{v}})`;
+    mctx.fillRect(0, b, 48, 1);
+  }}
+  if (highlightByte !== null) {{
+    mctx.fillStyle = "#6cf";
+    mctx.fillRect(0, highlightByte, 4, 1);
+    mctx.fillRect(44, highlightByte, 4, 1);
+  }}
+}}
+drawMinimap(null);
+
 for (let b = 0; b < 256; b++) {{
-  const v = bright[b];
-  mctx.fillStyle = `rgb(${{v}},${{v}},${{v}})`;
-  mctx.fillRect(0, b, 48, 1);
+  const opt = document.createElement("option");
+  const hex = b.toString(16).toUpperCase().padStart(2, "0");
+  opt.value = String(b);
+  opt.textContent = `0x${{hex}} (${{b}}) \u2014 ${{freq[b].toLocaleString()}}`;
+  byteSelect.appendChild(opt);
 }}
 
 // --- Location bar ---
@@ -509,9 +540,15 @@ const lc = document.getElementById("locbar");
 const lctx = lc.getContext("2d");
 
 function showByte(byteVal) {{
+  selectedByte = byteVal;
+  const hex = byteVal.toString(16).toUpperCase().padStart(2, "0");
+  byteSelect.value = String(byteVal);
+  mc.setAttribute("aria-valuenow", String(byteVal));
+  mc.setAttribute("aria-valuetext", `Byte 0x${{hex}} (${{byteVal}}), ${{freq[byteVal].toLocaleString()}} occurrences`);
+  drawMinimap(byteVal);
+
   document.getElementById("heading").textContent =
-    "Byte 0x" + byteVal.toString(16).toUpperCase().padStart(2, "0") +
-    " (" + byteVal + ")";
+    "Byte 0x" + hex + " (" + byteVal + ")";
   document.getElementById("info").textContent =
     "Frequency: " + freq[byteVal].toLocaleString() + " occurrences";
 
@@ -537,10 +574,29 @@ function showByte(byteVal) {{
   }}
 }}
 
+byteSelect.addEventListener("change", function() {{
+  if (byteSelect.value !== "") {{
+    showByte(parseInt(byteSelect.value, 10));
+  }}
+}});
+
 mc.addEventListener("click", function(e) {{
   const rect = mc.getBoundingClientRect();
   const y = Math.floor((e.clientY - rect.top) / rect.height * 256);
   if (y >= 0 && y < 256) showByte(y);
+}});
+
+mc.addEventListener("keydown", function(e) {{
+  let next = selectedByte === null ? 0 : selectedByte;
+  if (e.key === "ArrowDown" || e.key === "ArrowRight") next = Math.min(255, next + 1);
+  else if (e.key === "ArrowUp" || e.key === "ArrowLeft") next = Math.max(0, next - 1);
+  else if (e.key === "PageDown") next = Math.min(255, next + 16);
+  else if (e.key === "PageUp") next = Math.max(0, next - 16);
+  else if (e.key === "Home") next = 0;
+  else if (e.key === "End") next = 255;
+  else return;
+  e.preventDefault();
+  showByte(next);
 }});
 </script>
 </body>

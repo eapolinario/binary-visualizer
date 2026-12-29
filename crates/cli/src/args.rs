@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::path::PathBuf;
 use std::str::FromStr;
@@ -86,11 +87,13 @@ impl CliConfig {
         let base = if let Some(ref out) = self.output {
             out.clone()
         } else if let Some(ref out_dir) = self.output_dir {
-            let name = input
+            let mut name = input
                 .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "output".to_string());
-            out_dir.join(format!("{name}.{}", self.mode.extension()))
+                .map(OsString::from)
+                .unwrap_or_else(|| OsString::from("output"));
+            name.push(".");
+            name.push(self.mode.extension());
+            out_dir.join(name)
         } else {
             PathBuf::from("output.ppm")
         };
@@ -129,9 +132,13 @@ Subcommands:
   ppm-labels               Write an .ssa subtitle track labeling each PPM frame for ffmpeg
 ";
 
-fn next_value<I>(flag_name: &str, inline: Option<String>, iter: &mut I) -> Result<String, String>
+fn next_os_value<I>(
+    flag_name: &str,
+    inline: Option<OsString>,
+    iter: &mut I,
+) -> Result<OsString, String>
 where
-    I: Iterator<Item = String>,
+    I: Iterator<Item = OsString>,
 {
     match inline {
         Some(v) => Ok(v),
@@ -141,16 +148,90 @@ where
     }
 }
 
-pub fn parse_args<I, S>(args: I) -> Result<CliAction, String>
+fn next_str_value<I>(
+    flag_name: &str,
+    inline: Option<OsString>,
+    iter: &mut I,
+) -> Result<String, String>
+where
+    I: Iterator<Item = OsString>,
+{
+    let raw = next_os_value(flag_name, inline, iter)?;
+    raw.into_string().map_err(|bad| {
+        format!(
+            "invalid non-UTF-8 value '{}' for option '{flag_name}'",
+            bad.to_string_lossy()
+        )
+    })
+}
+
+enum ParsedArg {
+    Flag(String, Option<OsString>),
+    Positional(OsString),
+}
+
+fn classify_arg(arg: OsString) -> Result<ParsedArg, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = arg.as_bytes();
+        if bytes.starts_with(b"--") {
+            if let Some(eq_pos) = bytes.iter().position(|&b| b == b'=') {
+                let flag = std::str::from_utf8(&bytes[..eq_pos])
+                    .map_err(|_| {
+                        format!("unknown option '{}' (try --help)", arg.to_string_lossy())
+                    })?
+                    .to_string();
+                let val = OsStr::from_bytes(&bytes[eq_pos + 1..]).to_os_string();
+                return Ok(ParsedArg::Flag(flag, Some(val)));
+            }
+            let flag = std::str::from_utf8(bytes)
+                .map_err(|_| format!("unknown option '{}' (try --help)", arg.to_string_lossy()))?
+                .to_string();
+            return Ok(ParsedArg::Flag(flag, None));
+        }
+        if bytes.starts_with(b"-o=") {
+            let val = OsStr::from_bytes(&bytes[3..]).to_os_string();
+            return Ok(ParsedArg::Flag("-o".to_string(), Some(val)));
+        }
+        if bytes.starts_with(b"-") && bytes.len() > 1 {
+            let flag = std::str::from_utf8(bytes)
+                .map_err(|_| format!("unknown option '{}' (try --help)", arg.to_string_lossy()))?
+                .to_string();
+            return Ok(ParsedArg::Flag(flag, None));
+        }
+        Ok(ParsedArg::Positional(arg))
+    }
+    #[cfg(not(unix))]
+    {
+        if let Some(s) = arg.to_str() {
+            if let Some(rest) = s.strip_prefix("--") {
+                return match rest.split_once('=') {
+                    Some((k, v)) => Ok(ParsedArg::Flag(format!("--{k}"), Some(OsString::from(v)))),
+                    None => Ok(ParsedArg::Flag(s.to_string(), None)),
+                };
+            }
+            if let Some(v) = s.strip_prefix("-o=") {
+                return Ok(ParsedArg::Flag("-o".to_string(), Some(OsString::from(v))));
+            }
+            if s.starts_with('-') && s.len() > 1 {
+                return Ok(ParsedArg::Flag(s.to_string(), None));
+            }
+        }
+        Ok(ParsedArg::Positional(arg))
+    }
+}
+
+pub fn parse_args_os<I, S>(args: I) -> Result<CliAction, String>
 where
     I: IntoIterator<Item = S>,
-    S: Into<String>,
+    S: Into<OsString>,
 {
     let mut iter = args.into_iter().map(Into::into).peekable();
     // Skip argv[0]
     let _program = iter.next();
 
-    if iter.peek().map(String::as_str) == Some("ppm-labels") {
+    if iter.peek().and_then(|s| s.to_str()) == Some("ppm-labels") {
         iter.next();
         return parse_ppm_labels_args(&mut iter);
     }
@@ -169,90 +250,86 @@ where
     while let Some(arg) = iter.next() {
         if positional_only {
             if input.is_some() {
-                return Err(format!("unexpected extra positional argument '{arg}'"));
+                return Err(format!(
+                    "unexpected extra positional argument '{}'",
+                    arg.to_string_lossy()
+                ));
             }
             input = Some(PathBuf::from(arg));
             continue;
         }
 
-        if arg == "--" {
+        if arg == OsStr::new("--") {
             positional_only = true;
             continue;
         }
 
-        if arg == "-h" || arg == "--help" {
+        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
             return Ok(CliAction::Help);
         }
 
-        if arg == "-V" || arg == "--version" {
+        if arg == OsStr::new("-V") || arg == OsStr::new("--version") {
             return Ok(CliAction::Version);
         }
 
-        // Split --flag=value or -o=value
-        let (flag, inline_val) = if let Some(rest) = arg.strip_prefix("--") {
-            match rest.split_once('=') {
-                Some((k, v)) => (format!("--{k}"), Some(v.to_string())),
-                None => (arg.clone(), None),
-            }
-        } else if let Some(v) = arg.strip_prefix("-o=") {
-            ("-o".to_string(), Some(v.to_string()))
-        } else {
-            (arg.clone(), None)
-        };
-
-        match flag.as_str() {
-            "-o" | "--output" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                output = Some(PathBuf::from(v));
-            }
-            "--mode" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                mode = v.parse()?;
-            }
-            "--scale" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                scale = v
-                    .parse()
-                    .map_err(|e: binary_visualizer_core::ParseScaleError| e.to_string())?;
-            }
-            "--max-points" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                max_points = v.parse::<usize>().map_err(|_| {
-                    format!("invalid --max-points value '{v}': expected non-negative integer")
-                })?;
-            }
-            "--bins" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                bins = v.parse::<usize>().map_err(|_| {
-                    format!("invalid --bins value '{v}': expected positive integer")
-                })?;
-                if bins < 1 {
-                    return Err("--bins must be >= 1".to_string());
-                }
-            }
-            "--batch-dir" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                batch_dir = Some(PathBuf::from(v));
-            }
-            "--output-dir" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                output_dir = Some(PathBuf::from(v));
-            }
-            "--jobs" => {
-                let v = next_value(&flag, inline_val, &mut iter)?;
-                jobs = v.parse::<usize>().map_err(|_| {
-                    format!("invalid --jobs value '{v}': expected non-negative integer")
-                })?;
-            }
-            other if other.starts_with('-') && other.len() > 1 => {
-                return Err(format!("unknown option '{other}' (try --help)"));
-            }
-            _ => {
+        match classify_arg(arg)? {
+            ParsedArg::Positional(pos) => {
                 if input.is_some() {
-                    return Err(format!("unexpected extra positional argument '{arg}'"));
+                    return Err(format!(
+                        "unexpected extra positional argument '{}'",
+                        pos.to_string_lossy()
+                    ));
                 }
-                input = Some(PathBuf::from(arg));
+                input = Some(PathBuf::from(pos));
             }
+            ParsedArg::Flag(flag, inline_val) => match flag.as_str() {
+                "-o" | "--output" => {
+                    let v = next_os_value(&flag, inline_val, &mut iter)?;
+                    output = Some(PathBuf::from(v));
+                }
+                "--mode" => {
+                    let v = next_str_value(&flag, inline_val, &mut iter)?;
+                    mode = v.parse()?;
+                }
+                "--scale" => {
+                    let v = next_str_value(&flag, inline_val, &mut iter)?;
+                    scale = v
+                        .parse()
+                        .map_err(|e: binary_visualizer_core::ParseScaleError| e.to_string())?;
+                }
+                "--max-points" => {
+                    let v = next_str_value(&flag, inline_val, &mut iter)?;
+                    max_points = v.parse::<usize>().map_err(|_| {
+                        format!("invalid --max-points value '{v}': expected non-negative integer")
+                    })?;
+                }
+                "--bins" => {
+                    let v = next_str_value(&flag, inline_val, &mut iter)?;
+                    bins = v.parse::<usize>().map_err(|_| {
+                        format!("invalid --bins value '{v}': expected positive integer")
+                    })?;
+                    if bins < 1 {
+                        return Err("--bins must be >= 1".to_string());
+                    }
+                }
+                "--batch-dir" => {
+                    let v = next_os_value(&flag, inline_val, &mut iter)?;
+                    batch_dir = Some(PathBuf::from(v));
+                }
+                "--output-dir" => {
+                    let v = next_os_value(&flag, inline_val, &mut iter)?;
+                    output_dir = Some(PathBuf::from(v));
+                }
+                "--jobs" => {
+                    let v = next_str_value(&flag, inline_val, &mut iter)?;
+                    jobs = v.parse::<usize>().map_err(|_| {
+                        format!("invalid --jobs value '{v}': expected non-negative integer")
+                    })?;
+                }
+                other => {
+                    return Err(format!("unknown option '{other}' (try --help)"));
+                }
+            },
         }
     }
 
@@ -290,7 +367,7 @@ where
 
 fn parse_ppm_labels_args<I>(iter: &mut I) -> Result<CliAction, String>
 where
-    I: Iterator<Item = String>,
+    I: Iterator<Item = OsString>,
 {
     let mut ppm_dir: Option<PathBuf> = None;
     let mut framerate: Option<f64> = None;
@@ -298,51 +375,48 @@ where
     let mut pad = DEFAULT_LABEL_PAD;
 
     while let Some(arg) = iter.next() {
-        if arg == "-h" || arg == "--help" {
+        if arg == OsStr::new("-h") || arg == OsStr::new("--help") {
             return Ok(CliAction::Help);
         }
 
-        let (flag, inline_val) = if let Some(rest) = arg.strip_prefix("--") {
-            match rest.split_once('=') {
-                Some((k, v)) => (format!("--{k}"), Some(v.to_string())),
-                None => (arg.clone(), None),
-            }
-        } else if let Some(v) = arg.strip_prefix("-o=") {
-            ("-o".to_string(), Some(v.to_string()))
-        } else {
-            (arg.clone(), None)
-        };
-
-        match flag.as_str() {
-            "--ppm-dir" => {
-                let v = next_value(&flag, inline_val, iter)?;
-                ppm_dir = Some(PathBuf::from(v));
-            }
-            "--framerate" => {
-                let v = next_value(&flag, inline_val, iter)?;
-                let parsed = v.parse::<f64>().map_err(|_| {
-                    format!("invalid --framerate value '{v}': expected positive number")
-                })?;
-                if !parsed.is_finite() || parsed <= 0.0 {
-                    return Err("--framerate must be a positive finite number".to_string());
-                }
-                framerate = Some(parsed);
-            }
-            "-o" | "--output" => {
-                let v = next_value(&flag, inline_val, iter)?;
-                output = Some(PathBuf::from(v));
-            }
-            "--pad" => {
-                let v = next_value(&flag, inline_val, iter)?;
-                pad = v.parse::<u32>().map_err(|_| {
-                    format!("invalid --pad value '{v}': expected non-negative integer")
-                })?;
-            }
-            other => {
+        match classify_arg(arg)? {
+            ParsedArg::Positional(pos) => {
                 return Err(format!(
-                    "unknown argument '{other}' for ppm-labels (try --help)"
+                    "unknown argument '{}' for ppm-labels (try --help)",
+                    pos.to_string_lossy()
                 ));
             }
+            ParsedArg::Flag(flag, inline_val) => match flag.as_str() {
+                "--ppm-dir" => {
+                    let v = next_os_value(&flag, inline_val, iter)?;
+                    ppm_dir = Some(PathBuf::from(v));
+                }
+                "--framerate" => {
+                    let v = next_str_value(&flag, inline_val, iter)?;
+                    let parsed = v.parse::<f64>().map_err(|_| {
+                        format!("invalid --framerate value '{v}': expected positive number")
+                    })?;
+                    if !parsed.is_finite() || parsed <= 0.0 {
+                        return Err("--framerate must be a positive finite number".to_string());
+                    }
+                    framerate = Some(parsed);
+                }
+                "-o" | "--output" => {
+                    let v = next_os_value(&flag, inline_val, iter)?;
+                    output = Some(PathBuf::from(v));
+                }
+                "--pad" => {
+                    let v = next_str_value(&flag, inline_val, iter)?;
+                    pad = v.parse::<u32>().map_err(|_| {
+                        format!("invalid --pad value '{v}': expected non-negative integer")
+                    })?;
+                }
+                other => {
+                    return Err(format!(
+                        "unknown argument '{other}' for ppm-labels (try --help)"
+                    ));
+                }
+            },
         }
     }
 
@@ -364,7 +438,7 @@ mod tests {
 
     #[test]
     fn parse_defaults_and_flags() {
-        let action = parse_args(["binary-visualizer", "sample.bin"]).unwrap();
+        let action = parse_args_os(["binary-visualizer", "sample.bin"]).unwrap();
         let CliAction::Run(cfg) = action else {
             panic!("expected Run");
         };
@@ -381,7 +455,7 @@ mod tests {
 
     #[test]
     fn parse_3d_html_suffix_replacement() {
-        let action = parse_args([
+        let action = parse_args_os([
             "binary-visualizer",
             "--mode=3d",
             "--scale",
@@ -407,7 +481,7 @@ mod tests {
 
     #[test]
     fn parse_batch_mode() {
-        let action = parse_args([
+        let action = parse_args_os([
             "binary-visualizer",
             "--batch-dir",
             "/tmp/in",
@@ -433,11 +507,35 @@ mod tests {
 
     #[test]
     fn reject_invalid_combinations() {
-        assert!(parse_args(["binary-visualizer"]).is_err());
-        assert!(parse_args(["binary-visualizer", "--bins", "0", "a.bin"]).is_err());
-        assert!(parse_args(["binary-visualizer", "--batch-dir", "d", "a.bin"]).is_err());
-        assert!(parse_args(["binary-visualizer", "--batch-dir", "d", "-o", "out"]).is_err());
-        assert!(parse_args(["binary-visualizer", "--mode", "4d", "a.bin"]).is_err());
-        assert!(parse_args(["binary-visualizer", "--scale", "cube", "a.bin"]).is_err());
+        assert!(parse_args_os(["binary-visualizer"]).is_err());
+        assert!(parse_args_os(["binary-visualizer", "--bins", "0", "a.bin"]).is_err());
+        assert!(parse_args_os(["binary-visualizer", "--batch-dir", "d", "a.bin"]).is_err());
+        assert!(parse_args_os(["binary-visualizer", "--batch-dir", "d", "-o", "out"]).is_err());
+        assert!(parse_args_os(["binary-visualizer", "--mode", "4d", "a.bin"]).is_err());
+        assert!(parse_args_os(["binary-visualizer", "--scale", "cube", "a.bin"]).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_non_utf8_paths_on_unix() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let raw_in = OsStr::from_bytes(b"/tmp/bad_\xff_in.bin").to_os_string();
+        let mut raw_out_flag = b"--output=/tmp/bad_\xfe_out.ppm".to_vec();
+        let raw_out_arg = OsStr::from_bytes(&raw_out_flag).to_os_string();
+        raw_out_flag.clear();
+        let expected_out = PathBuf::from(OsStr::from_bytes(b"/tmp/bad_\xfe_out.ppm"));
+
+        let action = parse_args_os([
+            OsString::from("binary-visualizer"),
+            raw_out_arg,
+            raw_in.clone(),
+        ])
+        .unwrap();
+        let CliAction::Run(cfg) = action else {
+            panic!("expected Run");
+        };
+        assert_eq!(cfg.input, Some(PathBuf::from(raw_in)));
+        assert_eq!(cfg.output, Some(expected_out));
     }
 }
