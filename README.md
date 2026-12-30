@@ -1,6 +1,6 @@
 # Binary Visualizer
 
-A Rust + WebAssembly tool for visualizing the internal structure of any binary file, inspired by [Binary Visualizer by binji](https://www.youtube.com/watch?v=4bM3Gut1hIk).
+A Rust + WebAssembly tool for visualizing the internal structure of any binary file, inspired by [Christopher Domas's Cantor.Dust dynamic binary visualization work](https://www.youtube.com/watch?v=4bM3Gut1hIk).
 
 A single pure-Rust core (`crates/core`) powers both a fast native CLI (`binary-visualizer`) and a client-side browser app (`wasm/` + `web/`) across three visualization modes:
 
