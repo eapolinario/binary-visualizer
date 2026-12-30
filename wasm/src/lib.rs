@@ -1,6 +1,7 @@
 use binary_visualizer_core::{
     analyze_minimap, analyze_pairs, analyze_triplet_stats, analyze_triplets, pack_triplets_f32,
-    render_minimap_brightness, render_pairs_rgba, Scale,
+    render_minimap_brightness, render_pairs_rgba, MinimapAccumulator, MinimapAnalysis,
+    PairAccumulator, PairAnalysis, Scale, TripletAccumulator, TripletAnalysis,
 };
 use wasm_bindgen::prelude::*;
 
@@ -161,6 +162,210 @@ pub fn analyze_minimap_wasm(data: &[u8], scale: u8, num_bins: u32) -> MinimapRes
         unique_bytes,
         max_count,
         num_bins: clamped_bins,
+    }
+}
+
+// -------------------------------------------------------------------------
+// Streaming scanners & cached analyses (used by web/worker.js for chunked,
+// non-blocking processing and instant tone-mapping re-renders)
+// -------------------------------------------------------------------------
+
+/// Streaming 2D byte-pair accumulator exposed to Web Workers.
+#[wasm_bindgen]
+pub struct PairScanner {
+    acc: PairAccumulator,
+}
+
+#[wasm_bindgen]
+impl PairScanner {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            acc: PairAccumulator::new(),
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.acc.push(chunk);
+    }
+
+    pub fn finish(self) -> PairAnalysisWasm {
+        PairAnalysisWasm {
+            analysis: self.acc.finish(),
+        }
+    }
+}
+
+impl Default for PairScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Cached 2D pair counts allowing instant re-rendering across tone-mapping scales.
+#[wasm_bindgen]
+pub struct PairAnalysisWasm {
+    analysis: PairAnalysis,
+}
+
+#[wasm_bindgen]
+impl PairAnalysisWasm {
+    pub fn render_rgba(&self, scale: u8) -> Vec<u8> {
+        render_pairs_rgba(&self.analysis, parse_scale(scale))
+    }
+
+    pub fn file_size(&self) -> f64 {
+        self.analysis.file_size as f64
+    }
+
+    pub fn unique_pairs(&self) -> f64 {
+        self.analysis.unique_pairs as f64
+    }
+
+    pub fn max_count(&self) -> f64 {
+        self.analysis.max_count as f64
+    }
+}
+
+/// Streaming 3D byte-triplet accumulator exposed to Web Workers.
+#[wasm_bindgen]
+pub struct TripletScanner {
+    acc: TripletAccumulator,
+}
+
+#[wasm_bindgen]
+impl TripletScanner {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            acc: TripletAccumulator::new(),
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.acc.push(chunk);
+    }
+
+    pub fn finish(self, max_points: u32) -> TripletAnalysisWasm {
+        TripletAnalysisWasm {
+            analysis: self.acc.finish(max_points as usize),
+        }
+    }
+}
+
+impl Default for TripletScanner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Cached 3D triplet top-K entries allowing instant re-rendering across scales.
+#[wasm_bindgen]
+pub struct TripletAnalysisWasm {
+    analysis: TripletAnalysis,
+}
+
+#[wasm_bindgen]
+impl TripletAnalysisWasm {
+    pub fn pack_points(&self, scale: u8) -> Vec<f32> {
+        pack_triplets_f32(&self.analysis, parse_scale(scale))
+    }
+
+    pub fn file_size(&self) -> f64 {
+        self.analysis.file_size as f64
+    }
+
+    pub fn unique_triplets(&self) -> f64 {
+        self.analysis.unique_triplets as f64
+    }
+
+    pub fn max_count(&self) -> f64 {
+        self.analysis.max_count as f64
+    }
+}
+
+/// Streaming byte-frequency and positional-bin accumulator exposed to Web Workers.
+#[wasm_bindgen]
+pub struct MinimapScanner {
+    acc: MinimapAccumulator,
+    num_bins: u32,
+}
+
+#[wasm_bindgen]
+impl MinimapScanner {
+    #[wasm_bindgen(constructor)]
+    pub fn new(file_size: f64, num_bins: u32) -> Self {
+        let clamped_bins = num_bins.max(1);
+        let size = if file_size.is_finite() && file_size > 0.0 {
+            file_size as u64
+        } else {
+            0
+        };
+        let acc = MinimapAccumulator::new(size, clamped_bins as usize)
+            .expect("clamped num_bins is always >= 1");
+        Self {
+            acc,
+            num_bins: clamped_bins,
+        }
+    }
+
+    pub fn push(&mut self, chunk: &[u8]) {
+        self.acc.push(chunk);
+    }
+
+    pub fn finish(self) -> MinimapAnalysisWasm {
+        let analysis = self.acc.finish();
+        let unique_bytes = analysis.freq.iter().filter(|&&c| c > 0).count() as u32;
+        let max_count = analysis.freq.iter().copied().max().unwrap_or(0) as f64;
+        MinimapAnalysisWasm {
+            analysis,
+            unique_bytes,
+            max_count,
+            num_bins: self.num_bins,
+        }
+    }
+}
+
+/// Cached minimap bin data allowing instant re-rendering across scales.
+#[wasm_bindgen]
+pub struct MinimapAnalysisWasm {
+    analysis: MinimapAnalysis,
+    unique_bytes: u32,
+    max_count: f64,
+    num_bins: u32,
+}
+
+#[wasm_bindgen]
+impl MinimapAnalysisWasm {
+    pub fn brightness(&self, scale: u8) -> Vec<u8> {
+        render_minimap_brightness(&self.analysis, parse_scale(scale)).to_vec()
+    }
+
+    pub fn freq(&self) -> Vec<f64> {
+        self.analysis.freq.iter().map(|&c| c as f64).collect()
+    }
+
+    pub fn bins_for_byte(&self, byte_val: u8) -> Vec<f64> {
+        self.analysis.bins[byte_val as usize]
+            .iter()
+            .map(|&count| count as f64)
+            .collect()
+    }
+
+    pub fn file_size(&self) -> f64 {
+        self.analysis.file_size as f64
+    }
+
+    pub fn unique_bytes(&self) -> u32 {
+        self.unique_bytes
+    }
+
+    pub fn max_count(&self) -> f64 {
+        self.max_count
+    }
+
+    pub fn num_bins(&self) -> u32 {
+        self.num_bins
     }
 }
 
@@ -364,5 +569,57 @@ mod tests {
                 trip_res.max_count() as u32,
             ]
         );
+    }
+
+    #[test]
+    fn streaming_scanners_match_single_pass_across_scales() {
+        let data: Vec<u8> = (0..257).map(|i| ((i * 37 + 11) % 256) as u8).collect();
+
+        // 2D streaming across odd chunk boundaries
+        let mut pair_scanner = PairScanner::new();
+        for chunk in data.chunks(13) {
+            pair_scanner.push(chunk);
+        }
+        let pair_analysis = pair_scanner.finish();
+        for scale in [0u8, 1, 2] {
+            let expected = analyze_pairs_wasm(&data, scale);
+            assert_eq!(pair_analysis.file_size(), expected.file_size());
+            assert_eq!(pair_analysis.unique_pairs(), expected.unique_pairs());
+            assert_eq!(pair_analysis.max_count(), expected.max_count());
+            assert_eq!(pair_analysis.render_rgba(scale), expected.pixels());
+        }
+
+        // 3D streaming across odd chunk boundaries
+        let mut trip_scanner = TripletScanner::new();
+        for chunk in data.chunks(7) {
+            trip_scanner.push(chunk);
+        }
+        let trip_analysis = trip_scanner.finish(50);
+        for scale in [0u8, 1, 2] {
+            let expected = analyze_triplets_wasm(&data, scale, 50);
+            assert_eq!(trip_analysis.file_size(), expected.file_size());
+            assert_eq!(trip_analysis.unique_triplets(), expected.unique_triplets());
+            assert_eq!(trip_analysis.max_count(), expected.max_count());
+            assert_eq!(trip_analysis.pack_points(scale), expected.points());
+        }
+
+        // Minimap streaming across odd chunk boundaries
+        let mut mm_scanner = MinimapScanner::new(data.len() as f64, 32);
+        for chunk in data.chunks(19) {
+            mm_scanner.push(chunk);
+        }
+        let mm_analysis = mm_scanner.finish();
+        for scale in [0u8, 1, 2] {
+            let expected = analyze_minimap_wasm(&data, scale, 32);
+            assert_eq!(mm_analysis.file_size(), expected.file_size());
+            assert_eq!(mm_analysis.unique_bytes(), expected.unique_bytes());
+            assert_eq!(mm_analysis.max_count(), expected.max_count());
+            assert_eq!(mm_analysis.num_bins(), expected.num_bins());
+            assert_eq!(mm_analysis.brightness(scale), expected.brightness());
+            assert_eq!(mm_analysis.freq(), expected.freq());
+            for b in [0u8, 11, 48, 255] {
+                assert_eq!(mm_analysis.bins_for_byte(b), expected.bins_for_byte(b));
+            }
+        }
     }
 }
