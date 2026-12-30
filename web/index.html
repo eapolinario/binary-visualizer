@@ -430,26 +430,38 @@
   let worker = null;
   let activeRequestId = 0;
   let workerBusy = false;
+  let inFlightJob = null;
+  let pendingScaleRerender = false;
 
-  function spawnWorker() {
+  function destroyWorker() {
     if (worker) {
       worker.terminate();
+      worker = null;
     }
-    worker = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
-    worker.addEventListener("message", handleWorkerMessage);
-    worker.addEventListener("error", (err) => {
+    workerBusy = false;
+    inFlightJob = null;
+    pendingScaleRerender = false;
+  }
+
+  function spawnWorker() {
+    destroyWorker();
+    const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    worker = w;
+    w.addEventListener("message", (event) => {
+      if (w !== worker) return;
+      handleWorkerMessage(event);
+    });
+    w.addEventListener("error", (err) => {
+      if (w !== worker) return;
       console.error("Worker error:", err);
-      workerBusy = false;
+      destroyWorker();
       loading.style.display = "none";
       wasmError.style.display = "block";
     });
-    workerBusy = false;
   }
 
   spawnWorker();
-  window.addEventListener("beforeunload", () => {
-    if (worker) worker.terminate();
-  });
+  window.addEventListener("beforeunload", destroyWorker);
 
   // =================================================================
   // Three.js scene setup
@@ -836,33 +848,61 @@
           `Scanning ${currentFile ? currentFile.name : ""}\u2026 ${pct}% (${fmtBytes(msg.loaded)} / ${fmtBytes(msg.total)})`;
       }
     } else if (msg.type === "result") {
+      const needsScaleRerender = pendingScaleRerender;
       workerBusy = false;
+      inFlightJob = null;
+      pendingScaleRerender = false;
+
+      if (needsScaleRerender && parseInt(scaleSelect.value, 10) !== msg.scale) {
+        requestRender({ scaleOnly: true });
+        return;
+      }
+
       loading.style.display = "none";
       applyResult(msg);
     } else if (msg.type === "wasm-error") {
-      workerBusy = false;
+      destroyWorker();
       loading.style.display = "none";
       console.error("WASM init failed in worker:", msg.message);
       wasmError.style.display = "block";
     } else if (msg.type === "error") {
       workerBusy = false;
+      inFlightJob = null;
+      pendingScaleRerender = false;
       loading.style.display = "none";
       console.error("Worker analysis failed:", msg.message);
       statsEl.textContent = "Failed to visualize file. See console for details.";
     }
   }
 
-  function requestRender() {
+  function requestRender({ scaleOnly = false } = {}) {
     if (!currentFile) return;
+    const mode = modeSelect.value;
+    const scale = parseInt(scaleSelect.value, 10);
 
-    // If a previous scan is still running, terminate the worker immediately so
-    // it stops burning CPU on stale work, then spawn a fresh worker.
     if (workerBusy) {
+      // Coalesce tone-mapping changes while the same (file, mode) analysis is
+      // already in flight rather than terminating and rescanning from offset 0.
+      if (
+        scaleOnly &&
+        inFlightJob &&
+        inFlightJob.fileId === currentFileId &&
+        inFlightJob.mode === mode
+      ) {
+        pendingScaleRerender = true;
+        return;
+      }
+      // File or mode changed mid-scan: terminate immediately and start fresh.
+      spawnWorker();
+    } else if (!worker) {
+      // Recreate worker after a previous load/init failure.
       spawnWorker();
     }
 
     const requestId = ++activeRequestId;
     workerBusy = true;
+    inFlightJob = { fileId: currentFileId, mode, scale };
+    pendingScaleRerender = false;
     wasmError.style.display = "none";
     progressBar.value = 0;
     progressBar.max = 100;
@@ -874,8 +914,8 @@
       requestId,
       fileId: currentFileId,
       file: currentFile,
-      mode: modeSelect.value,
-      scale: parseInt(scaleSelect.value, 10),
+      mode,
+      scale,
       maxPoints: MAX_POINTS,
       numBins: MINIMAP_BINS,
     });
@@ -901,8 +941,8 @@
   }
 
   // Re-render when controls change
-  scaleSelect.addEventListener("change", requestRender);
-  modeSelect.addEventListener("change", requestRender);
+  scaleSelect.addEventListener("change", () => requestRender({ scaleOnly: true }));
+  modeSelect.addEventListener("change", () => requestRender());
 
   // Click to pick file
   dropZone.addEventListener("click", () => fileInput.click());
