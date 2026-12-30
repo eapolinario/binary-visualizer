@@ -70,6 +70,17 @@ check-web-sync:
     diff -u web/index.html docs/visualize.html
     diff -u web/worker.js docs/worker.js
 
+# Verify every link in docs/gallery.html exists and no visualization HTML is orphaned
+check-gallery-links:
+    @set -euo pipefail; \
+    listed="$(awk '/const files = \[/,/^\s*\];/' docs/gallery.html | grep -oE '"[^"]+\.html"' | tr -d '"' | LC_ALL=C sort)"; \
+    actual="$(find docs -maxdepth 1 -name '*.html' -printf '%f\n' | grep -vxE 'index\.html|gallery\.html|technique\.html|visualize\.html' | LC_ALL=C sort)"; \
+    diff -u <(printf '%s\n' "$actual") <(printf '%s\n' "$listed"); \
+    for f in visualize.html gallery.html technique.html linux-amd64-binaries.mp4 llm-models.mp4 worker.js pkg/binary_visualizer_wasm.js pkg/binary_visualizer_wasm_bg.wasm; do \
+        test -f "docs/$f" || { echo "Missing docs/$f" >&2; exit 1; }; \
+    done; \
+    echo "Gallery links verified ($(printf '%s\n' "$listed" | wc -l) files, 0 broken, 0 orphaned)."
+
 # Build WASM and start a local dev server for web/
 serve: wasm
     @echo "Serving at http://localhost:8080"
