@@ -4,7 +4,11 @@ import init, {
   MinimapScanner,
 } from "./pkg/binary_visualizer_wasm.js";
 
-const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB streaming chunks
+const INITIAL_CHUNK_SIZE = 512 * 1024; // 512 KiB — fits per-core L2 on most CPUs
+const MIN_CHUNK_SIZE = 256 * 1024;     // 256 KiB — avoids excessive File.slice IPC
+const MAX_CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB — ceiling for large-L2 / high-IPC systems
+const TARGET_MAX_CHUNK_MS = 60;         // keep per-chunk work responsive
+const PROGRESS_INTERVAL_MS = 50;        // throttle progress posts (~20 updates/sec max)
 
 const wasmInit = init();
 
@@ -141,17 +145,63 @@ self.addEventListener("message", async (event) => {
       total,
     });
 
-    for (let offset = 0; offset < total; offset += CHUNK_SIZE) {
-      const end = Math.min(offset + CHUNK_SIZE, total);
+    let chunkSize = INITIAL_CHUNK_SIZE;
+    let bestRate = 0;
+    let bestChunkSize = INITIAL_CHUNK_SIZE;
+    let probing = true;
+    let lastProgressAt = performance.now();
+
+    for (let offset = 0; offset < total; ) {
+      const end = Math.min(offset + chunkSize, total);
+      const len = end - offset;
+      const t0 = performance.now();
       const buf = await file.slice(offset, end).arrayBuffer();
       scanner.push(new Uint8Array(buf));
-      self.postMessage({
-        type: "progress",
-        requestId,
-        phase: "scanning",
-        loaded: end,
-        total,
-      });
+      const now = performance.now();
+      const dt = now - t0;
+      offset = end;
+
+      // Adapt chunk size on full chunks: probe upward while throughput improves
+      // and chunk latency stays low; step back on cache-spill drop or high latency.
+      if (len === chunkSize && offset < total) {
+        if (dt > TARGET_MAX_CHUNK_MS && chunkSize > MIN_CHUNK_SIZE) {
+          chunkSize = Math.max(MIN_CHUNK_SIZE, chunkSize >> 1);
+          probing = false;
+        } else if (probing) {
+          const rate = len / Math.max(dt, 0.01);
+          if (bestRate === 0) {
+            bestRate = rate;
+            bestChunkSize = chunkSize;
+            if (dt < TARGET_MAX_CHUNK_MS / 2 && chunkSize < MAX_CHUNK_SIZE) {
+              chunkSize = Math.min(MAX_CHUNK_SIZE, chunkSize * 2);
+            } else {
+              probing = false;
+            }
+          } else if (rate > bestRate * 1.05) {
+            bestRate = rate;
+            bestChunkSize = chunkSize;
+            if (dt < TARGET_MAX_CHUNK_MS / 2 && chunkSize < MAX_CHUNK_SIZE) {
+              chunkSize = Math.min(MAX_CHUNK_SIZE, chunkSize * 2);
+            } else {
+              probing = false;
+            }
+          } else {
+            chunkSize = bestChunkSize;
+            probing = false;
+          }
+        }
+      }
+
+      if (offset === total || now - lastProgressAt >= PROGRESS_INTERVAL_MS) {
+        lastProgressAt = now;
+        self.postMessage({
+          type: "progress",
+          requestId,
+          phase: "scanning",
+          loaded: offset,
+          total,
+        });
+      }
     }
 
     self.postMessage({

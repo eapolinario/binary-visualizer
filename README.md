@@ -100,7 +100,7 @@ just bin-video /usr/bin /tmp/ppm_frames /tmp/binaries.mp4 log 4 4
 
 ## Web Visualizer & GitHub Pages
 
-The browser visualizer lives in `web/index.html` and offloads streaming 4 MiB chunked WASM scanning to a dedicated Web Worker (`web/worker.js`) so large files never block the UI thread, with live progress reporting, cancellation, and instant tone-mapping re-renders from cached worker analyses.
+The browser visualizer lives in `web/index.html` and offloads adaptive streaming WASM scanning to a dedicated Web Worker (`web/worker.js`) so large files never block the UI thread, with throttled live progress reporting, cancellation, and instant tone-mapping re-renders from cached worker analyses.
 
 To develop locally:
 
