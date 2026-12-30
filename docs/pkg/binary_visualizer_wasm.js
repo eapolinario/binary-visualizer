@@ -1,4 +1,84 @@
 /**
+ * Cached minimap bin data allowing instant re-rendering across scales.
+ */
+export class MinimapAnalysisWasm {
+    static __wrap(ptr) {
+        const obj = Object.create(MinimapAnalysisWasm.prototype);
+        obj.__wbg_ptr = ptr;
+        MinimapAnalysisWasmFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        MinimapAnalysisWasmFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_minimapanalysiswasm_free(ptr, 0);
+    }
+    /**
+     * @param {number} byte_val
+     * @returns {Float64Array}
+     */
+    bins_for_byte(byte_val) {
+        const ret = wasm.minimapanalysiswasm_bins_for_byte(this.__wbg_ptr, byte_val);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * @param {number} scale
+     * @returns {Uint8Array}
+     */
+    brightness(scale) {
+        const ret = wasm.minimapanalysiswasm_brightness(this.__wbg_ptr, scale);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    file_size() {
+        const ret = wasm.minimapanalysiswasm_file_size(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {Float64Array}
+     */
+    freq() {
+        const ret = wasm.minimapanalysiswasm_freq(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    max_count() {
+        const ret = wasm.minimapanalysiswasm_max_count(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    num_bins() {
+        const ret = wasm.minimapanalysiswasm_num_bins(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
+     * @returns {number}
+     */
+    unique_bytes() {
+        const ret = wasm.minimapanalysiswasm_unique_bytes(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+}
+if (Symbol.dispose) MinimapAnalysisWasm.prototype[Symbol.dispose] = MinimapAnalysisWasm.prototype.free;
+
+/**
  * Single-pass byte-frequency and positional-bin minimap result.
  */
 export class MinimapResult {
@@ -81,6 +161,103 @@ export class MinimapResult {
 if (Symbol.dispose) MinimapResult.prototype[Symbol.dispose] = MinimapResult.prototype.free;
 
 /**
+ * Streaming byte-frequency and positional-bin accumulator exposed to Web Workers.
+ */
+export class MinimapScanner {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        MinimapScannerFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_minimapscanner_free(ptr, 0);
+    }
+    /**
+     * @returns {MinimapAnalysisWasm}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.minimapscanner_finish(ptr);
+        return MinimapAnalysisWasm.__wrap(ret);
+    }
+    /**
+     * @param {number} file_size
+     * @param {number} num_bins
+     */
+    constructor(file_size, num_bins) {
+        const ret = wasm.minimapscanner_new(file_size, num_bins);
+        this.__wbg_ptr = ret;
+        MinimapScannerFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {Uint8Array | number[]} chunk
+     */
+    push(chunk) {
+        const ptr0 = passArray8ToWasm0(chunk, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.minimapscanner_push(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) MinimapScanner.prototype[Symbol.dispose] = MinimapScanner.prototype.free;
+
+/**
+ * Cached 2D pair counts allowing instant re-rendering across tone-mapping scales.
+ */
+export class PairAnalysisWasm {
+    static __wrap(ptr) {
+        const obj = Object.create(PairAnalysisWasm.prototype);
+        obj.__wbg_ptr = ptr;
+        PairAnalysisWasmFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PairAnalysisWasmFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_pairanalysiswasm_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    file_size() {
+        const ret = wasm.pairanalysiswasm_file_size(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    max_count() {
+        const ret = wasm.pairanalysiswasm_max_count(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} scale
+     * @returns {Uint8Array}
+     */
+    render_rgba(scale) {
+        const ret = wasm.pairanalysiswasm_render_rgba(this.__wbg_ptr, scale);
+        var v1 = getArrayU8FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 1, 1);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    unique_pairs() {
+        const ret = wasm.pairanalysiswasm_unique_pairs(this.__wbg_ptr);
+        return ret;
+    }
+}
+if (Symbol.dispose) PairAnalysisWasm.prototype[Symbol.dispose] = PairAnalysisWasm.prototype.free;
+
+/**
  * Single-pass 2D byte-pair visualization result with JS-safe `f64` stats.
  */
 export class PairResult {
@@ -135,6 +312,99 @@ export class PairResult {
 if (Symbol.dispose) PairResult.prototype[Symbol.dispose] = PairResult.prototype.free;
 
 /**
+ * Streaming 2D byte-pair accumulator exposed to Web Workers.
+ */
+export class PairScanner {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        PairScannerFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_pairscanner_free(ptr, 0);
+    }
+    /**
+     * @returns {PairAnalysisWasm}
+     */
+    finish() {
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.pairscanner_finish(ptr);
+        return PairAnalysisWasm.__wrap(ret);
+    }
+    constructor() {
+        const ret = wasm.pairscanner_new();
+        this.__wbg_ptr = ret;
+        PairScannerFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {Uint8Array | number[]} chunk
+     */
+    push(chunk) {
+        const ptr0 = passArray8ToWasm0(chunk, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.pairscanner_push(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) PairScanner.prototype[Symbol.dispose] = PairScanner.prototype.free;
+
+/**
+ * Cached 3D triplet top-K entries allowing instant re-rendering across scales.
+ */
+export class TripletAnalysisWasm {
+    static __wrap(ptr) {
+        const obj = Object.create(TripletAnalysisWasm.prototype);
+        obj.__wbg_ptr = ptr;
+        TripletAnalysisWasmFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TripletAnalysisWasmFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tripletanalysiswasm_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    file_size() {
+        const ret = wasm.tripletanalysiswasm_file_size(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {number}
+     */
+    max_count() {
+        const ret = wasm.tripletanalysiswasm_max_count(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @param {number} scale
+     * @returns {Float32Array}
+     */
+    pack_points(scale) {
+        const ret = wasm.tripletanalysiswasm_pack_points(this.__wbg_ptr, scale);
+        var v1 = getArrayF32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * @returns {number}
+     */
+    unique_triplets() {
+        const ret = wasm.tripletanalysiswasm_unique_triplets(this.__wbg_ptr);
+        return ret;
+    }
+}
+if (Symbol.dispose) TripletAnalysisWasm.prototype[Symbol.dispose] = TripletAnalysisWasm.prototype.free;
+
+/**
  * Single-pass 3D byte-triplet visualization result with JS-safe `f64` stats.
  */
 export class TripletResult {
@@ -187,6 +457,47 @@ export class TripletResult {
     }
 }
 if (Symbol.dispose) TripletResult.prototype[Symbol.dispose] = TripletResult.prototype.free;
+
+/**
+ * Streaming 3D byte-triplet accumulator exposed to Web Workers.
+ */
+export class TripletScanner {
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        TripletScannerFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_tripletscanner_free(ptr, 0);
+    }
+    /**
+     * @param {number} max_points
+     * @returns {TripletAnalysisWasm}
+     */
+    finish(max_points) {
+        const val1 = +max_points;
+        const ptr = this.__destroy_into_raw();
+        const ret = wasm.tripletscanner_finish(ptr, val1);
+        return TripletAnalysisWasm.__wrap(ret);
+    }
+    constructor() {
+        const ret = wasm.tripletscanner_new();
+        this.__wbg_ptr = ret;
+        TripletScannerFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * @param {Uint8Array | number[]} chunk
+     */
+    push(chunk) {
+        const ptr0 = passArray8ToWasm0(chunk, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        wasm.tripletscanner_push(this.__wbg_ptr, ptr0, len0);
+    }
+}
+if (Symbol.dispose) TripletScanner.prototype[Symbol.dispose] = TripletScanner.prototype.free;
 
 /**
  * Analyze byte frequencies and positional bins in one pass.
@@ -319,15 +630,33 @@ function __wbg_get_imports() {
     };
 }
 
+const MinimapAnalysisWasmFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_minimapanalysiswasm_free(ptr, 1));
 const MinimapResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_minimapresult_free(ptr, 1));
+const MinimapScannerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_minimapscanner_free(ptr, 1));
+const PairAnalysisWasmFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_pairanalysiswasm_free(ptr, 1));
 const PairResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_pairresult_free(ptr, 1));
+const PairScannerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_pairscanner_free(ptr, 1));
+const TripletAnalysisWasmFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tripletanalysiswasm_free(ptr, 1));
 const TripletResultFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_tripletresult_free(ptr, 1));
+const TripletScannerFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_tripletscanner_free(ptr, 1));
 
 function getArrayF32FromWasm0(ptr, len) {
     ptr = ptr >>> 0;

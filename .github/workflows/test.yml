@@ -33,4 +33,6 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Check web/docs sync
-        run: diff -u web/index.html docs/visualize.html
+        run: |
+          diff -u web/index.html docs/visualize.html
+          diff -u web/worker.js docs/worker.js

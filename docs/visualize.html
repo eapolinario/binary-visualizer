@@ -235,12 +235,49 @@
     line-height: 1.4;
   }
 
-  /* Loading indicator */
+  /* Loading / progress indicator */
   #loading {
     display: none;
+    flex-direction: column;
+    align-items: center;
+    gap: 0.45rem;
     margin-top: 1rem;
     color: var(--dim);
     font-size: 0.85rem;
+    width: 100%;
+    max-width: 440px;
+  }
+  .loading-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    width: 100%;
+  }
+  #progress-bar {
+    width: 100%;
+    height: 6px;
+    appearance: none;
+    border: none;
+    border-radius: 3px;
+    overflow: hidden;
+    background: var(--surface);
+  }
+  #progress-bar::-webkit-progress-bar { background: var(--surface); }
+  #progress-bar::-webkit-progress-value { background: var(--accent); }
+  #progress-bar::-moz-progress-bar { background: var(--accent); }
+  #cancel-btn {
+    background: transparent;
+    color: var(--dim);
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    padding: 0.2rem 0.6rem;
+    font-size: 0.75rem;
+    cursor: pointer;
+  }
+  #cancel-btn:hover {
+    color: var(--text);
+    border-color: var(--accent);
   }
 
   /* WASM load error */
@@ -274,7 +311,7 @@
 
 <div id="wasm-error">
   Failed to load the WASM module. Make sure you built it with
-  <code>just wasm</code> (or <code>make wasm</code>) and are serving this page over HTTP.
+  <code>just wasm</code> and are serving this page over HTTP.
 </div>
 
 <div id="drop-zone">
@@ -299,7 +336,13 @@
   </select>
 </div>
 
-<div id="loading">Processing...</div>
+<div id="loading" aria-live="polite">
+  <div class="loading-row">
+    <span id="loading-text">Processing&hellip;</span>
+    <button type="button" id="cancel-btn">Cancel</button>
+  </div>
+  <progress id="progress-bar" value="0" max="100"></progress>
+</div>
 <div id="stats"></div>
 
 <div id="canvas-wrap">
@@ -338,66 +381,87 @@
 </div>
 
 <script type="module">
-  import init, {
-    analyze_pairs_wasm,
-    analyze_triplets_wasm,
-    analyze_minimap_wasm,
-  } from "./pkg/binary_visualizer_wasm.js";
   import * as THREE from "three";
   import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
   // --- DOM refs ---
-  const dropZone         = document.getElementById("drop-zone");
-  const fileInput        = document.getElementById("file-input");
-  const modeSelect       = document.getElementById("mode-select");
-  const scaleSelect      = document.getElementById("scale-select");
-  const loading          = document.getElementById("loading");
-  const statsEl          = document.getElementById("stats");
-  const canvasWrap       = document.getElementById("canvas-wrap");
-  const canvas           = document.getElementById("viz");
-  const ctx              = canvas.getContext("2d");
-  const threeWrap        = document.getElementById("three-wrap");
-  const threeContainer   = document.getElementById("three-container");
-  const minimapWrap      = document.getElementById("minimap-wrap");
-  const minimapCanvas    = document.getElementById("minimap");
-  const minimapCtx       = minimapCanvas.getContext("2d");
+  const dropZone          = document.getElementById("drop-zone");
+  const fileInput         = document.getElementById("file-input");
+  const modeSelect        = document.getElementById("mode-select");
+  const scaleSelect       = document.getElementById("scale-select");
+  const loading           = document.getElementById("loading");
+  const loadingText       = document.getElementById("loading-text");
+  const progressBar       = document.getElementById("progress-bar");
+  const cancelBtn         = document.getElementById("cancel-btn");
+  const statsEl           = document.getElementById("stats");
+  const canvasWrap        = document.getElementById("canvas-wrap");
+  const canvas            = document.getElementById("viz");
+  const ctx               = canvas.getContext("2d");
+  const threeWrap         = document.getElementById("three-wrap");
+  const threeContainer    = document.getElementById("three-container");
+  const minimapWrap       = document.getElementById("minimap-wrap");
+  const minimapCanvas     = document.getElementById("minimap");
+  const minimapCtx        = minimapCanvas.getContext("2d");
   const minimapByteSelect = document.getElementById("minimap-byte-select");
-  const minimapHeading   = document.getElementById("minimap-heading");
-  const minimapInfo      = document.getElementById("minimap-info");
-  const locbarCanvas     = document.getElementById("locbar");
-  const locbarCtx        = locbarCanvas.getContext("2d");
-  const minimapLegendEnd = document.getElementById("minimap-legend-end");
-  const wasmError        = document.getElementById("wasm-error");
+  const minimapHeading    = document.getElementById("minimap-heading");
+  const minimapInfo       = document.getElementById("minimap-info");
+  const locbarCanvas      = document.getElementById("locbar");
+  const locbarCtx         = locbarCanvas.getContext("2d");
+  const minimapLegendEnd  = document.getElementById("minimap-legend-end");
+  const wasmError         = document.getElementById("wasm-error");
 
   const MAX_POINTS = 150000;
   const MINIMAP_BINS = 1024;
   const fmt = (n) => n.toLocaleString();
+  function fmtBytes(n) {
+    if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+    if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+    if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${n} B`;
+  }
 
-  let currentBytes = null;
-  let currentFileName = "";
+  let currentFile = null;
+  let currentFileId = 0;
   let currentMinimap = null;
   let currentMinimapBrightness = null;
   let selectedMinimapByte = null;
-  let wasmReady = false;
 
-  function freeCurrentMinimap() {
-    if (currentMinimap) {
-      currentMinimap.free();
-      currentMinimap = null;
+  // --- Background Web Worker for non-blocking streaming WASM ---
+  let worker = null;
+  let activeRequestId = 0;
+  let workerBusy = false;
+  let inFlightJob = null;
+  let pendingScaleRerender = false;
+
+  function destroyWorker() {
+    if (worker) {
+      worker.terminate();
+      worker = null;
     }
-    currentMinimapBrightness = null;
+    workerBusy = false;
+    inFlightJob = null;
+    pendingScaleRerender = false;
   }
 
-  window.addEventListener("beforeunload", freeCurrentMinimap);
-
-  // --- WASM init ---
-  try {
-    await init();
-    wasmReady = true;
-  } catch (e) {
-    console.error("WASM init failed:", e);
-    wasmError.style.display = "block";
+  function spawnWorker() {
+    destroyWorker();
+    const w = new Worker(new URL("./worker.js", import.meta.url), { type: "module" });
+    worker = w;
+    w.addEventListener("message", (event) => {
+      if (w !== worker) return;
+      handleWorkerMessage(event);
+    });
+    w.addEventListener("error", (err) => {
+      if (w !== worker) return;
+      console.error("Worker error:", err);
+      destroyWorker();
+      loading.style.display = "none";
+      wasmError.style.display = "block";
+    });
   }
+
+  spawnWorker();
+  window.addEventListener("beforeunload", destroyWorker);
 
   // =================================================================
   // Three.js scene setup
@@ -641,9 +705,8 @@
     drawMinimapStrip(byteVal);
     minimapHeading.textContent = `Byte 0x${hex} (${byteVal})`;
 
-    const freq = currentMinimap.freq();
-    const count = freq[byteVal] || 0;
-    const fileSize = currentMinimap.file_size();
+    const count = currentMinimap.freq[byteVal] || 0;
+    const fileSize = currentMinimap.fileSize;
     const pct = fileSize > 0 ? ` (${((count / fileSize) * 100).toFixed(2)}%)` : "";
     minimapInfo.textContent = `Frequency: ${fmt(count)} occurrences${pct}`;
     minimapCanvas.setAttribute("aria-valuenow", String(byteVal));
@@ -654,8 +717,8 @@
 
     clearLocbar();
 
-    const bins = currentMinimap.bins_for_byte(byteVal);
-    if (bins.length === 0) return;
+    const bins = currentMinimap.bins[byteVal];
+    if (!bins || bins.length === 0) return;
 
     let maxBin = 0;
     for (let i = 0; i < bins.length; i++) {
@@ -663,7 +726,7 @@
     }
     if (maxBin === 0) return;
 
-    const numBins = currentMinimap.num_bins();
+    const numBins = currentMinimap.numBins;
     if (locbarCanvas.width !== numBins) {
       locbarCanvas.width = numBins;
       clearLocbar();
@@ -709,91 +772,58 @@
   });
 
   // =================================================================
-  // Single-pass rendering
+  // Async worker-backed rendering
   // =================================================================
-  function render2D() {
-    if (!currentBytes) return;
-    const scale = parseInt(scaleSelect.value, 10);
-    const result = analyze_pairs_wasm(currentBytes, scale);
-    try {
-      const rgba = result.pixels();
+  function applyResult(msg) {
+    const fileName = currentFile ? currentFile.name : "";
+    if (msg.mode === "2d") {
+      stopAnimation();
+      threeWrap.style.display = "none";
+      minimapWrap.style.display = "none";
+      currentMinimap = null;
+      currentMinimapBrightness = null;
+
       const imgData = new ImageData(
-        new Uint8ClampedArray(rgba.buffer, rgba.byteOffset, rgba.byteLength),
+        new Uint8ClampedArray(msg.pixels.buffer, msg.pixels.byteOffset, msg.pixels.byteLength),
         256, 256
       );
       ctx.putImageData(imgData, 0, 0);
       statsEl.textContent =
-        `${currentFileName}  \u2014  ${fmt(result.file_size())} bytes  \u00b7  ${fmt(result.unique_pairs())} unique pairs  \u00b7  max count ${fmt(result.max_count())}`;
-    } finally {
-      result.free();
-    }
-  }
-
-  function render3D() {
-    if (!currentBytes) return;
-    const scale = parseInt(scaleSelect.value, 10);
-    const result = analyze_triplets_wasm(currentBytes, scale, MAX_POINTS);
-    try {
-      const packed = result.points();
-      updatePointCloud(packed);
-      statsEl.textContent =
-        `${currentFileName}  \u2014  ${fmt(result.file_size())} bytes  \u00b7  ${fmt(result.unique_triplets())} unique triplets  \u00b7  max count ${fmt(result.max_count())}`;
-    } finally {
-      result.free();
-    }
-  }
-
-  function renderMinimap() {
-    if (!currentBytes) return;
-    const scale = parseInt(scaleSelect.value, 10);
-    freeCurrentMinimap();
-
-    const result = analyze_minimap_wasm(currentBytes, scale, MINIMAP_BINS);
-    try {
-      currentMinimapBrightness = result.brightness();
-      drawMinimapStrip(selectedMinimapByte);
-      populateMinimapByteSelect(result.freq());
-
-      minimapLegendEnd.textContent = fmt(result.file_size());
-      statsEl.textContent =
-        `${currentFileName}  \u2014  ${fmt(result.file_size())} bytes  \u00b7  ${fmt(result.unique_bytes())} / 256 unique bytes  \u00b7  max byte frequency ${fmt(result.max_count())}`;
-
-      currentMinimap = result;
-    } catch (err) {
-      currentMinimapBrightness = null;
-      result.free();
-      throw err;
-    }
-
-    if (selectedMinimapByte !== null) {
-      showMinimapByte(selectedMinimapByte);
-    } else {
-      resetMinimapDetail();
-    }
-  }
-
-  function render() {
-    if (!currentBytes) return;
-    const mode = modeSelect.value;
-
-    if (mode === "2d") {
-      stopAnimation();
-      threeWrap.style.display = "none";
-      minimapWrap.style.display = "none";
-      freeCurrentMinimap();
-      render2D();
+        `${fileName}  \u2014  ${fmt(msg.fileSize)} bytes  \u00b7  ${fmt(msg.uniquePairs)} unique pairs  \u00b7  max count ${fmt(msg.maxCount)}`;
       canvasWrap.style.display = "flex";
-    } else if (mode === "minimap") {
+    } else if (msg.mode === "minimap") {
       stopAnimation();
       canvasWrap.style.display = "none";
       threeWrap.style.display = "none";
-      renderMinimap();
+
+      currentMinimap = {
+        freq: msg.freq,
+        bins: msg.bins,
+        fileSize: msg.fileSize,
+        numBins: msg.numBins,
+      };
+      currentMinimapBrightness = msg.brightness;
+      drawMinimapStrip(selectedMinimapByte);
+      populateMinimapByteSelect(msg.freq);
+      minimapLegendEnd.textContent = fmt(msg.fileSize);
+      statsEl.textContent =
+        `${fileName}  \u2014  ${fmt(msg.fileSize)} bytes  \u00b7  ${fmt(msg.uniqueBytes)} / 256 unique bytes  \u00b7  max byte frequency ${fmt(msg.maxCount)}`;
+
+      if (selectedMinimapByte !== null) {
+        showMinimapByte(selectedMinimapByte);
+      } else {
+        resetMinimapDetail();
+      }
       minimapWrap.style.display = "flex";
     } else {
       canvasWrap.style.display = "none";
       minimapWrap.style.display = "none";
-      freeCurrentMinimap();
-      render3D();
+      currentMinimap = null;
+      currentMinimapBrightness = null;
+
+      updatePointCloud(msg.points);
+      statsEl.textContent =
+        `${fileName}  \u2014  ${fmt(msg.fileSize)} bytes  \u00b7  ${fmt(msg.uniqueTriplets)} unique triplets  \u00b7  max count ${fmt(msg.maxCount)}`;
       threeWrap.style.display = "flex";
       if (!animating) {
         animating = true;
@@ -802,44 +832,117 @@
     }
   }
 
-  // --- File handling ---
-  let latestLoadId = 0;
-  function handleFile(file) {
-    if (!wasmReady) return;
-    const loadId = ++latestLoadId;
-    loading.style.display = "block";
-    statsEl.textContent = "";
+  function handleWorkerMessage(event) {
+    const msg = event.data;
+    if (!msg || msg.requestId !== activeRequestId) return;
 
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (loadId !== latestLoadId) return;
-      try {
-        currentFileName = file.name;
-        selectedMinimapByte = null;
-        freeCurrentMinimap();
-        currentBytes = new Uint8Array(reader.result);
-        render();
-      } catch (err) {
-        console.error("Failed to render file:", err);
-        statsEl.textContent = "Failed to visualize file. See console for details.";
-      } finally {
-        if (loadId === latestLoadId) {
-          loading.style.display = "none";
-        }
+    if (msg.type === "progress") {
+      if (msg.phase === "finalizing") {
+        progressBar.removeAttribute("value"); // indeterminate while sorting/packing
+        loadingText.textContent = `Finalizing ${currentFile ? currentFile.name : ""}\u2026`;
+      } else {
+        const pct = msg.total > 0 ? Math.min(100, Math.round((msg.loaded / msg.total) * 100)) : 100;
+        progressBar.value = pct;
+        progressBar.max = 100;
+        loadingText.textContent =
+          `Scanning ${currentFile ? currentFile.name : ""}\u2026 ${pct}% (${fmtBytes(msg.loaded)} / ${fmtBytes(msg.total)})`;
       }
-    };
-    reader.onerror = () => {
-      if (loadId !== latestLoadId) return;
-      console.error("File read failed:", reader.error);
+    } else if (msg.type === "result") {
+      const needsScaleRerender = pendingScaleRerender;
+      workerBusy = false;
+      inFlightJob = null;
+      pendingScaleRerender = false;
+
+      if (needsScaleRerender && parseInt(scaleSelect.value, 10) !== msg.scale) {
+        requestRender({ scaleOnly: true });
+        return;
+      }
+
       loading.style.display = "none";
-      statsEl.textContent = "Failed to read file. Please try again.";
-    };
-    reader.readAsArrayBuffer(file);
+      applyResult(msg);
+    } else if (msg.type === "wasm-error") {
+      destroyWorker();
+      loading.style.display = "none";
+      console.error("WASM init failed in worker:", msg.message);
+      wasmError.style.display = "block";
+    } else if (msg.type === "error") {
+      workerBusy = false;
+      inFlightJob = null;
+      pendingScaleRerender = false;
+      loading.style.display = "none";
+      console.error("Worker analysis failed:", msg.message);
+      statsEl.textContent = "Failed to visualize file. See console for details.";
+    }
+  }
+
+  function requestRender({ scaleOnly = false } = {}) {
+    if (!currentFile) return;
+    const mode = modeSelect.value;
+    const scale = parseInt(scaleSelect.value, 10);
+
+    if (workerBusy) {
+      // Coalesce tone-mapping changes while the same (file, mode) analysis is
+      // already in flight rather than terminating and rescanning from offset 0.
+      if (
+        scaleOnly &&
+        inFlightJob &&
+        inFlightJob.fileId === currentFileId &&
+        inFlightJob.mode === mode
+      ) {
+        pendingScaleRerender = true;
+        return;
+      }
+      // File or mode changed mid-scan: terminate immediately and start fresh.
+      spawnWorker();
+    } else if (!worker) {
+      // Recreate worker after a previous load/init failure.
+      spawnWorker();
+    }
+
+    const requestId = ++activeRequestId;
+    workerBusy = true;
+    inFlightJob = { fileId: currentFileId, mode, scale };
+    pendingScaleRerender = false;
+    wasmError.style.display = "none";
+    progressBar.value = 0;
+    progressBar.max = 100;
+    loadingText.textContent = `Processing ${currentFile.name}\u2026`;
+    loading.style.display = "flex";
+
+    worker.postMessage({
+      type: "analyze",
+      requestId,
+      fileId: currentFileId,
+      file: currentFile,
+      mode,
+      scale,
+      maxPoints: MAX_POINTS,
+      numBins: MINIMAP_BINS,
+    });
+  }
+
+  cancelBtn.addEventListener("click", () => {
+    if (!workerBusy) return;
+    activeRequestId++;
+    spawnWorker();
+    loading.style.display = "none";
+    statsEl.textContent = "Cancelled.";
+  });
+
+  // --- File handling ---
+  function handleFile(file) {
+    currentFile = file;
+    currentFileId++;
+    selectedMinimapByte = null;
+    currentMinimap = null;
+    currentMinimapBrightness = null;
+    statsEl.textContent = "";
+    requestRender();
   }
 
   // Re-render when controls change
-  scaleSelect.addEventListener("change", render);
-  modeSelect.addEventListener("change", render);
+  scaleSelect.addEventListener("change", () => requestRender({ scaleOnly: true }));
+  modeSelect.addEventListener("change", () => requestRender());
 
   // Click to pick file
   dropZone.addEventListener("click", () => fileInput.click());

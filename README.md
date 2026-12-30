@@ -34,7 +34,7 @@ nix flake check    # verify package and devShell derivations
 
 ### Running the CLI
 
-Build or run via `cargo`, `just`, or `make`:
+Build or run via `cargo` or `just`:
 
 ```bash
 # Single-file visualizations
@@ -42,10 +42,10 @@ cargo run --release -p binary-visualizer-cli -- --mode 2d -o output.ppm /path/to
 cargo run --release -p binary-visualizer-cli -- --mode 3d -o output.html /path/to/binary
 cargo run --release -p binary-visualizer-cli -- --mode minimap -o minimap.html /path/to/binary
 
-# Or with Make shortcuts
-make run INPUT=/path/to/binary OUTPUT=output.ppm SCALE=log
-make run-3d INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
-make run-minimap INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
+# Or with Just recipes
+just run --mode 2d -o output.ppm /path/to/binary
+just run-3d /path/to/binary . log
+just run-minimap /path/to/binary . log
 ```
 
 ## CLI Reference
@@ -82,25 +82,25 @@ Process an entire directory of binaries in parallel within a single process:
 # Direct CLI
 binary-visualizer --batch-dir /usr/bin --output-dir /tmp/ppm_frames --mode 2d --scale log --jobs 4
 
-# Make target (supports MODE=2d|3d|minimap, BIN_JOBS=0 for auto CPU count)
-make bin-ppm BIN_DIR=/usr/bin PPM_DIR=/tmp/ppm_frames SCALE=log BIN_JOBS=4
+# Just recipe (bin_dir out_dir [scale=log] [jobs=0] [mode=2d])
+just bin-ppm /usr/bin /tmp/ppm_frames log 4
 ```
 
 Stitch a directory of `.ppm` frames into a labeled lossless MP4 video (uses `binary-visualizer ppm-labels` to generate the `.ssa` subtitle track and requires `ffmpeg`):
 
 ```bash
-make ppm-video PPM_DIR=/tmp/ppm_frames PPM_VIDEO_OUTPUT=/tmp/output.mp4 PPM_FRAMERATE=4
+just ppm-video /tmp/ppm_frames /tmp/output.mp4 4
 ```
 
 Or run batch 2D PPM generation and video encoding together:
 
 ```bash
-make bin-video BIN_DIR=/usr/bin PPM_DIR=/tmp/ppm_frames PPM_VIDEO_OUTPUT=/tmp/binaries.mp4 SCALE=log BIN_JOBS=4
+just bin-video /usr/bin /tmp/ppm_frames /tmp/binaries.mp4 log 4 4
 ```
 
 ## Web Visualizer & GitHub Pages
 
-The browser visualizer lives in `web/index.html` and calls single-pass WASM exports from `wasm/src/lib.rs` (`analyze_pairs_wasm`, `analyze_triplets_wasm`, `analyze_minimap_wasm`).
+The browser visualizer lives in `web/index.html` and offloads adaptive streaming WASM scanning to a dedicated Web Worker (`web/worker.js`) so large files never block the UI thread, with throttled live progress reporting, cancellation, and instant tone-mapping re-renders from cached worker analyses.
 
 To develop locally:
 
@@ -108,12 +108,12 @@ To develop locally:
 just serve          # builds web/pkg/ via wasm-pack and serves web/ on http://localhost:8080
 ```
 
-GitHub Pages serves directly from `main:/docs`. Whenever you update `crates/core/`, `wasm/`, or `web/index.html`, rebuild and sync into `docs/` before committing:
+GitHub Pages serves directly from `main:/docs`. Whenever you update `crates/core/`, `wasm/`, `web/index.html`, or `web/worker.js`, rebuild and sync into `docs/` before committing:
 
 ```bash
 just wasm           # compiles WASM bundle into web/pkg/
-just sync-web       # copies web/index.html -> docs/visualize.html and web/pkg/ -> docs/pkg/
-just check-web-sync # verifies web/index.html and docs/visualize.html are identical (enforced in CI)
+just sync-web       # copies web/index.html -> docs/visualize.html, web/worker.js -> docs/worker.js, web/pkg/ -> docs/pkg/
+just check-web-sync # verifies web/ and docs/ copies are identical (enforced in CI)
 ```
 
 ## Project Layout
@@ -125,10 +125,10 @@ just check-web-sync # verifies web/index.html and docs/visualize.html are identi
 │   ├── core/                  # Shared pure-Rust, wasm32-compatible analysis engine (no external deps)
 │   └── cli/                   # Native binary-visualizer CLI (2d, 3d, minimap, batch, ppm-labels)
 ├── wasm/                      # wasm-bindgen bridge exposing crates/core to the browser
-├── web/index.html             # Single source of truth for the browser visualizer UI
-├── docs/                      # GitHub Pages site (visualize.html, pkg/, gallery.html, technique.html)
+├── web/                       # Single source of truth for the browser UI (index.html + worker.js)
+├── docs/                      # GitHub Pages site (visualize.html, worker.js, pkg/, gallery.html, technique.html)
 ├── flake.nix                  # Nix flake (devShells.default + packages.default)
-├── Justfile / Makefile        # Development, build, test, WASM sync, and video recipes
+├── Justfile                   # Development, build, test, WASM sync, and video recipes
 └── RECTANGLE_ANALYSIS.md      # Analysis of [60-75] byte clusters in ELF binaries
 ```
 
