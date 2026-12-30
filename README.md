@@ -1,148 +1,144 @@
 # Binary Visualizer
 
-Implementation of the byte-pair heatmap idea from [Binary Visualizer by binji](https://www.youtube.com/watch?v=4bM3Gut1hIk). 
+A Rust + WebAssembly tool for visualizing the internal structure of any binary file, inspired by [Binary Visualizer by binji](https://www.youtube.com/watch?v=4bM3Gut1hIk).
 
-Point it at a binary, it renders a 256x256 grayscale PPM where each pixel represents how often a byte is followed by another. 
+A single pure-Rust core (`crates/core`) powers both a fast native CLI (`binary-visualizer`) and a client-side browser app (`wasm/` + `web/`) across three visualization modes:
 
-- Input: any binary file.
-- Output: ASCII PPM heatmap with optional tone mapping (`log`, `sqrt`, or `linear`).
-- Extras: Make targets to batch process directories and stitch frames into labeled videos.
+- **2D Byte Pairs (`2d`):** 256×256 grayscale heatmap (PPM in CLI, Canvas in browser) where pixel `(x, y)` encodes how often byte `x` is followed by byte `y`.
+- **3D Byte Triplets (`3d`):** Interactive Three.js WebGL point cloud where `(x, y, z)` encodes consecutive 3-byte sequences colored on a Viridis scale.
+- **Byte Minimap (`minimap`):** 256-row byte-frequency strip (`0x00`–`0xFF`) with an interactive, keyboard-accessible binned offset bar showing where any selected byte occurs across the file.
+
+All modes support `log` (default, boosts rare patterns), `sqrt` (softer contrast), and `linear` (raw counts) tone mapping.
+
+## Try It Online
+
+- **[Interactive Web Visualizer](https://eapolinario.github.io/binary-visualizer/visualize.html)** — drag and drop any file locally in your browser (2D, 3D, and Byte Minimap, powered by WebAssembly; files never leave your machine).
+- **[Landing Page & Pre-built Gallery](https://eapolinario.github.io/binary-visualizer/)** — browse 230+ pre-generated visualizations across 20+ architectures (x86/x86-64, ARM/AArch64, MIPS, PowerPC, SPARC, Alpha, s390, SuperH, PA-RISC, IA-64, and more) plus video collections.
+- **[Technique Guide](https://eapolinario.github.io/binary-visualizer/technique.html)** — visual walkthrough of how sliding byte pairs and triplets map binary structure into 2D/3D space.
+- **[`RECTANGLE_ANALYSIS.md`](RECTANGLE_ANALYSIS.md)** — empirical investigation of `[60–75]` byte clusters (x86-64 REX prefixes vs. strings and ELF metadata) in ELF binaries.
 
 ## Quickstart
 
-Requirements: Rust toolchain (or Nix with flakes enabled), plus `ffmpeg` if you want to build videos.
+### Requirements
 
-### Nix dev shell & package
+- **Nix with flakes** (recommended — provides the full Rust + `wasm32` + `wasm-pack` + `just` + `miniserve` + `ffmpeg` environment), **or**
+- A **Rust toolchain** (with the `wasm32-unknown-unknown` target and `wasm-pack` if building the browser bundle), plus `ffmpeg` for video generation.
+
+### Using Nix
 
 ```bash
-nix develop        # or: direnv allow
-just build         # builds crates/core, crates/cli, and wasm
-just test          # runs Rust workspace tests (core, CLI, WASM)
-just wasm          # compiles WASM bundle into web/pkg/
-just sync-web      # syncs web/index.html and web/pkg/ into docs/
-just serve         # builds WASM and serves web/ on http://localhost:8080
+nix develop        # enter dev shell (or: direnv allow)
+nix build          # build ./result/bin/binary-visualizer
+nix flake check    # verify package and devShell derivations
 ```
 
-Build or run the native `binary-visualizer` CLI directly:
+### Running the CLI
+
+Build or run via `cargo`, `just`, or `make`:
 
 ```bash
-nix build          # produces ./result/bin/binary-visualizer
+# Single-file visualizations
+cargo run --release -p binary-visualizer-cli -- --mode 2d -o output.ppm /path/to/binary
+cargo run --release -p binary-visualizer-cli -- --mode 3d -o output.html /path/to/binary
+cargo run --release -p binary-visualizer-cli -- --mode minimap -o minimap.html /path/to/binary
+
+# Or with Make shortcuts
 make run INPUT=/path/to/binary OUTPUT=output.ppm SCALE=log
 make run-3d INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
 make run-minimap INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
 ```
 
-Or invoke `binary-visualizer` directly:
+## CLI Reference
 
-```bash
-cargo run --release -p binary-visualizer-cli -- --mode 2d -o out.ppm /path/to/binary
-cargo run --release -p binary-visualizer-cli -- --mode 3d -o out.html /path/to/binary
-cargo run --release -p binary-visualizer-cli -- --mode minimap -o minimap.html /path/to/binary
-cargo run --release -p binary-visualizer-cli -- --batch-dir /bin --output-dir /tmp/frames --mode 2d --jobs 0
+```text
+Usage: binary-visualizer [OPTIONS] <INPUT>
+       binary-visualizer --batch-dir <DIR> [OPTIONS]
+       binary-visualizer ppm-labels --ppm-dir <DIR> --framerate <FPS> --output <FILE> [--pad <N>]
+
+Options:
+  -o, --output <PATH>      Output file path (default: output.ppm; .html suffix for 3d/minimap)
+      --mode <MODE>        Visualization mode: 2d, 3d, or minimap [default: 2d]
+      --scale <SCALE>      Tone-mapping curve: log, sqrt, or linear [default: log]
+      --max-points <N>     Maximum triplets to render in 3d mode (0 = unlimited) [default: 100000]
+      --bins <N>           Number of positional bins in minimap mode [default: 1024]
+      --batch-dir <DIR>    Process all regular files in <DIR> in parallel
+      --output-dir <DIR>   Output directory for --batch-dir (default: .)
+      --jobs <N>           Parallel worker threads for --batch-dir (0 = auto) [default: 0]
+  -h, --help               Print help
+  -V, --version            Print version
 ```
 
-Tone-mapping options:
+### Visualization Modes
 
-- `log` (default): boosts rare pairs.
-- `sqrt`: softer contrast.
-- `linear`: raw counts.
+- **2D (`--mode 2d`):** Streams the input in 256 KiB chunks into a fixed 65,536-entry grid (`u64` counts) and writes a 256×256 ASCII P3 PPM image compatible with `ffmpeg`.
+- **3D (`--mode 3d`):** Uses an adaptive triplet accumulator (sparse `HashMap<u32, u64>` auto-promoting to a bounded 16.7M-entry dense table for high-entropy inputs with on-demand top-K extraction) and emits a compact standalone Three.js HTML point cloud (Base64-packed 4 bytes/triplet) with orbit controls, axes, and Viridis coloring.
+- **Minimap (`--mode minimap`):** Computes exact integer-binned offset distributions (`256 × --bins`) in a single streaming pass and writes a self-contained HTML5 Canvas page with a 256-row strip, labeled byte selector, keyboard navigation (Arrow/Page/Home/End keys), and positional location bar.
 
-## Examples Gallery
+## Batch Processing & Video Generation
 
-View interactive 3D visualizations of **770+ binaries** across **20+ architectures**:
-
-**[Browse Examples Gallery →](https://eapolinario.github.io/binary-visualizer/)**
-
-The gallery includes visualizations from multiple platforms and ISAs:
-
-| Platform | Architectures |
-|----------|---------------|
-| **Linux** | x86_64, aarch64, x86, Alpha, MIPS, PowerPC, SPARC, s390, SuperH4, PA-RISC, IA-64 |
-| **macOS/iOS** | x86_64, aarch64, x86, PPC, ARM (various) |
-| **Windows** | x86_64, x86, ARMv7 |
-| **BSD** | FreeBSD, NetBSD, OpenBSD (x86_64) |
-| **Other** | Solaris (SPARC, x86), HP-UX (IA-64), Haiku, Cygwin |
-
-Use the search feature to find specific binaries or filter by architecture (e.g., search `alpha` or `sparc`).
-
-## 3D Visualization
-
-Generate an **interactive 3D visualization** by scanning byte **triplets** instead of pairs:
+Process an entire directory of binaries in parallel within a single process:
 
 ```bash
-make run-3d INPUT=/path/to/binary OUTPUT_DIR=. SCALE=log
+# Direct CLI
+binary-visualizer --batch-dir /usr/bin --output-dir /tmp/ppm_frames --mode 2d --scale log --jobs 4
+
+# Make target (supports MODE=2d|3d|minimap, BIN_JOBS=0 for auto CPU count)
+make bin-ppm BIN_DIR=/usr/bin PPM_DIR=/tmp/ppm_frames SCALE=log BIN_JOBS=4
 ```
 
-This creates a lightweight standalone Three.js HTML file with a 3D scatter plot where each point represents a byte triplet `[x, y, z]`. The visualization shows only triplets that actually occur in the file, making it easy to spot patterns. The output filename is automatically derived from the input filename.
-
-**Example:**
-```bash
-# Visualize /bin/ls in 3D - creates ./ls.html
-make run-3d INPUT=/bin/ls OUTPUT_DIR=. SCALE=log
-# Open ls.html in your browser
-```
-
-**Features:**
-- **Interactive rotation**: Click and drag to rotate the 3D space
-- **Zoom**: Scroll to zoom in/out
-- **Color coding**: Viridis colorscale from dark (rare) to bright (frequent)
-- **Sparse representation**: Only non-zero triplets are shown
-
-**Interpreting the output:**
-- **Clusters**: Dense regions indicate frequently co-occurring byte sequences
-- **Color**: Brighter yellow/green = more frequent triplets
-- **Distribution**: Spread shows variety of 3-byte patterns in the file
-- **Axis positions**:
-  - X-axis: First byte of triplet
-  - Y-axis: Second byte
-  - Z-axis: Third byte
-
-**Use cases:**
-- **Executable analysis**: Detect x86 instruction sequences (opcodes often 2-3 bytes)
-- **Format fingerprinting**: Identify file format structures by triplet clusters
-- **Compression detection**: Encrypted/compressed files show uniform distribution
-- **Pattern comparison**: Overlay multiple files to compare code patterns
-- **Malware analysis**: Identify unusual byte sequence patterns
-
-## Batch processing and videos
-
-Generate PPM frames for every file in a directory:
-
-```bash
-make bin-ppm BIN_DIR=/path/to/bin_dir PPM_DIR=/tmp/ppm_frames SCALE=log BIN_JOBS=4
-```
-
-Parameters:
-- `BIN_DIR`: Directory containing binary files to process (required)
-- `PPM_DIR`: Output directory for generated PPM files (required)
-- `SCALE`: Tone-mapping mode (`log`, `sqrt`, or `linear`, default: `log`)
-- `BIN_JOBS`: Number of parallel worker threads (`0` = auto CPU count, `1` = sequential, default: `0`)
-- `MODE`: Visualization mode (`2d`, `3d`, or `minimap`, default: `2d`)
-
-**Note:** When using `MODE=3d` or `MODE=minimap`, output files will be `.html` instead of `.ppm`.
-
-## Video generation
-
-Convert a directory of PPM files into an MP4 video with labeled frames:
+Stitch a directory of `.ppm` frames into a labeled lossless MP4 video (uses `binary-visualizer ppm-labels` to generate the `.ssa` subtitle track and requires `ffmpeg`):
 
 ```bash
 make ppm-video PPM_DIR=/tmp/ppm_frames PPM_VIDEO_OUTPUT=/tmp/output.mp4 PPM_FRAMERATE=4
 ```
 
-Parameters:
-- `PPM_DIR`: Directory containing `.ppm` files (required)
-- `PPM_VIDEO_OUTPUT`: Full path to output MP4 file (required)
-- `PPM_FRAMERATE`: Frames per second (default: `4`)
-
-**Requirements:** `ffmpeg` must be installed.
-
-## All-in-one: Batch processing + video
-
-Generate PPM frames for all binaries in a directory and assemble them into a video:
+Or run batch 2D PPM generation and video encoding together:
 
 ```bash
-make bin-video BIN_DIR=/bin PPM_DIR=/tmp/ppm_frames PPM_VIDEO_OUTPUT=/tmp/binaries.mp4 SCALE=log BIN_JOBS=4
+make bin-video BIN_DIR=/usr/bin PPM_DIR=/tmp/ppm_frames PPM_VIDEO_OUTPUT=/tmp/binaries.mp4 SCALE=log BIN_JOBS=4
 ```
 
-This is equivalent to running `bin-ppm` followed by `ppm-video`. Accepts all parameters from both targets.
+## Web Visualizer & GitHub Pages
 
+The browser visualizer lives in `web/index.html` and calls single-pass WASM exports from `wasm/src/lib.rs` (`analyze_pairs_wasm`, `analyze_triplets_wasm`, `analyze_minimap_wasm`).
+
+To develop locally:
+
+```bash
+just serve          # builds web/pkg/ via wasm-pack and serves web/ on http://localhost:8080
+```
+
+GitHub Pages serves directly from `main:/docs`. Whenever you update `crates/core/`, `wasm/`, or `web/index.html`, rebuild and sync into `docs/` before committing:
+
+```bash
+just wasm           # compiles WASM bundle into web/pkg/
+just sync-web       # copies web/index.html -> docs/visualize.html and web/pkg/ -> docs/pkg/
+just check-web-sync # verifies web/index.html and docs/visualize.html are identical (enforced in CI)
+```
+
+## Project Layout
+
+```text
+.
+├── Cargo.toml                 # Rust workspace root (core, cli, wasm)
+├── crates/
+│   ├── core/                  # Shared pure-Rust, wasm32-compatible analysis engine (no external deps)
+│   └── cli/                   # Native binary-visualizer CLI (2d, 3d, minimap, batch, ppm-labels)
+├── wasm/                      # wasm-bindgen bridge exposing crates/core to the browser
+├── web/index.html             # Single source of truth for the browser visualizer UI
+├── docs/                      # GitHub Pages site (visualize.html, pkg/, gallery.html, technique.html)
+├── flake.nix                  # Nix flake (devShells.default + packages.default)
+├── Justfile / Makefile        # Development, build, test, WASM sync, and video recipes
+└── RECTANGLE_ANALYSIS.md      # Analysis of [60-75] byte clusters in ELF binaries
+```
+
+## Development & Testing
+
+```bash
+just build          # cargo build --workspace
+just test           # cargo test --workspace (core, CLI unit + integration, WASM)
+just lint           # cargo fmt --check, cargo clippy -D warnings, wasm32 target check
+just fmt            # cargo fmt --all
+just check-web-sync # diff -u web/index.html docs/visualize.html
+just clean          # remove target/, wasm/target/, web/pkg/
+```
